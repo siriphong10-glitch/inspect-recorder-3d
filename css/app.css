@@ -528,3 +528,15 @@ body:has(.ws-right:not(.closed)) .credit { right: calc(30% + 14px); }
 .tag3d { display: inline-block; font-size: 12px; background: #ff5a4e; color: #fff; border-radius: 5px; padding: 0 6px; vertical-align: 3px; margin-left: 4px; }
 .krow { display: flex; align-items: center; gap: 8px; padding: 7px 4px; border-bottom: 1px solid var(--line-2); }
 .krow .spacer { flex: 1; }
+/* small screens: nothing may be wider than the screen */
+body:has(.ws) { overflow: hidden; }
+.ws { max-width: 100vw; overflow: hidden; }
+@media (max-width: 860px) {
+  .ws-top { flex-wrap: wrap; row-gap: 6px; padding: 6px 10px; }
+  .ws-top .title { flex: 1 1 calc(100% - 200px); }
+  .ws-top #back { padding: 5px 8px; }
+  .ws-floors { overflow-x: auto; }
+  .ws-tools { flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; padding: 6px 8px; }
+  .ws-tools > * { flex: 0 0 auto; }
+  .pick-info { bottom: 6px; left: 6px; }
+}
