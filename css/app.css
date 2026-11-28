@@ -540,3 +540,5 @@ body:has(.ws) { overflow: hidden; }
   .ws-tools > * { flex: 0 0 auto; }
   .pick-info { bottom: 6px; left: 6px; }
 }
+@media (max-width: 860px) { .fpick .fname { display: inline-block; min-width: 3em; max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; } }
+@media (max-width: 480px) { .fpick .cnt { display: none; } .fpick { max-width: 56vw; } }
