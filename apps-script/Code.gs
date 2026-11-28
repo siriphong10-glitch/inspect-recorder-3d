@@ -57,20 +57,41 @@ function root_() {
   return f;
 }
 function sub_(name) {
+  const props = PropertiesService.getScriptProperties();
+  const k = 'D:' + name;
+  const id = props.getProperty(k);
+  if (id) { try { const f = DriveApp.getFolderById(id); if (!f.isTrashed()) return f; } catch (e) { /* gone */ } }
   const r = root_();
   const it = r.getFoldersByName(name);
-  return it.hasNext() ? it.next() : r.createFolder(name);
+  const f = it.hasNext() ? it.next() : r.createFolder(name);
+  props.setProperty(k, f.getId());
+  return f;
 }
-function readJson_(folder, name) {
+// Drive's search by name can lag a few seconds behind a newly created file, so data files are tracked by id
+// (Script Properties) — otherwise a quick second request may not "see" the file and write a duplicate.
+function fileFor_(folder, name) {
+  const props = PropertiesService.getScriptProperties();
+  const k = 'F:' + folder.getId() + ':' + name;
+  const id = props.getProperty(k);
+  if (id) { try { const f = DriveApp.getFileById(id); if (!f.isTrashed()) return f; } catch (e) { /* gone */ } props.deleteProperty(k); }
   const it = folder.getFilesByName(name);
   if (!it.hasNext()) return null;
-  return JSON.parse(it.next().getBlob().getDataAsString('UTF-8'));
+  const f = it.next();
+  props.setProperty(k, f.getId());
+  return f;
+}
+function readJson_(folder, name) {
+  const f = fileFor_(folder, name);
+  return f ? JSON.parse(f.getBlob().getDataAsString('UTF-8')) : null;
 }
 function writeJson_(folder, name, obj) {
   const s = JSON.stringify(obj);
-  const it = folder.getFilesByName(name);
-  if (it.hasNext()) it.next().setContent(s);
-  else folder.createFile(name, s, MimeType.PLAIN_TEXT);
+  const f = fileFor_(folder, name);
+  if (f) f.setContent(s);
+  else {
+    const nf = folder.createFile(name, s, MimeType.PLAIN_TEXT);
+    PropertiesService.getScriptProperties().setProperty('F:' + folder.getId() + ':' + name, nf.getId());
+  }
 }
 function trashByName_(folder, name) {
   const it = folder.getFilesByName(name);
@@ -190,6 +211,7 @@ function applyOps_(ops, me) {
       // keep a full backup of the project (data file stays restorable; files are kept in blobs/)
       const it = pfolder.getFilesByName(projFile_(pid));
       while (it.hasNext()) { const f = it.next(); f.setName('deleted_' + stamp_() + '_' + projFile_(pid)); f.moveTo(sub_('backup')); }
+      PropertiesService.getScriptProperties().deleteProperty('F:' + pfolder.getId() + ':' + projFile_(pid));
       delete idx.projects[pid];
       files[pid] = null; deleted[pid] = true;
       return;
@@ -219,4 +241,38 @@ function applyOps_(ops, me) {
   });
   writeJson_(root_(), 'index.json', idx);
   return { ok: true, versions };
+}
+
+// One-off repair: where a data file exists more than once, keep the copy with the most data / highest version,
+// move the others to backup/ and remember the kept one. Run from the editor (select fixDuplicates → Run).
+function fixDuplicates() {
+  const props = PropertiesService.getScriptProperties();
+  const fix = (folder) => {
+    const seen = {};
+    const it = folder.getFiles();
+    while (it.hasNext()) { const f = it.next(); if (!/\.json$/.test(f.getName())) continue; (seen[f.getName()] = seen[f.getName()] || []).push(f); }
+    Object.keys(seen).forEach(name => {
+      const list = seen[name];
+      const score = (f) => { try { const j = JSON.parse(f.getBlob().getDataAsString('UTF-8')); return (j.version || 0) * 1e6 + Object.keys(j.floors || {}).length * 1e3 + Object.keys(j.defects || j.projects || {}).length; } catch (e) { return -1; } };
+      list.sort((a, b) => score(b) - score(a) || b.getLastUpdated() - a.getLastUpdated());
+      props.setProperty('F:' + folder.getId() + ':' + name, list[0].getId());
+      list.slice(1).forEach(f => { f.setName('dup_' + stamp_() + '_' + name); f.moveTo(sub_('backup')); });
+      if (list.length > 1) Logger.log('รวมไฟล์ซ้ำ ' + name + ': เก็บ 1 จาก ' + list.length);
+    });
+  };
+  ['projects', 'blobs', 'backup'].forEach(n => {
+    const it = root_().getFoldersByName(n), all = [];
+    while (it.hasNext()) all.push(it.next());
+    if (all.length < 2) return;
+    const keep = all[0]; props.setProperty('D:' + n, keep.getId());
+    all.slice(1).forEach(d => { const fi = d.getFiles(); while (fi.hasNext()) fi.next().moveTo(keep); d.setTrashed(true); });
+    Logger.log('รวมโฟลเดอร์ซ้ำ ' + n + ': ' + all.length + ' โฟลเดอร์');
+  });
+  fix(root_()); fix(sub_('projects'));
+  // rebuild the index from the project files
+  const idx = { projects: {} };
+  const it = sub_('projects').getFiles();
+  while (it.hasNext()) { const f = it.next(); if (!/^p_.*\.json$/.test(f.getName())) continue; const pf = JSON.parse(f.getBlob().getDataAsString('UTF-8')); if (pf.project) idx.projects[pf.project.id] = summary_(pf); }
+  writeJson_(root_(), 'index.json', idx);
+  Logger.log('เสร็จ — โครงการ ' + Object.keys(idx.projects).length + ' โครงการ');
 }
