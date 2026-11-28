@@ -1,0 +1,372 @@
+// three.js viewer: models, pins (HTML badges over the canvas), drawn areas, picking, section cut, camera views, snapshots.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { memberAt } from './models.js';
+
+const V3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+const arr = (v) => [+v.x.toFixed(4), +v.y.toFixed(4), +v.z.toFixed(4)];
+
+// Area of a 3D polygon (Newell's method) and its unit normal
+export function polyArea3(pts) {
+  const n = new THREE.Vector3();
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    n.x += (a[1] - b[1]) * (a[2] + b[2]); n.y += (a[2] - b[2]) * (a[0] + b[0]); n.z += (a[0] - b[0]) * (a[1] + b[1]);
+  }
+  const area = n.length() / 2;
+  return { area, normal: area > 0 ? n.normalize() : new THREE.Vector3(0, 1, 0) };
+}
+export function centroid3(pts) {
+  const c = [0, 0, 0];
+  pts.forEach(p => { c[0] += p[0]; c[1] += p[1]; c[2] += p[2]; });
+  return c.map(v => v / pts.length);
+}
+export function pathLength(pts) {
+  let L = 0;
+  for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]);
+  return L;
+}
+
+function triangulate(ptsW) {
+  // project on the best-fit plane, triangulate in 2D
+  const { normal } = polyArea3(ptsW.map(arr));
+  const u = Math.abs(normal.y) < 0.9 ? new THREE.Vector3(0, 1, 0).cross(normal).normalize() : new THREE.Vector3(1, 0, 0).cross(normal).normalize();
+  const w = new THREE.Vector3().crossVectors(normal, u);
+  const c2 = ptsW.map(p => new THREE.Vector2(p.dot(u), p.dot(w)));
+  let tris = [];
+  try { tris = THREE.ShapeUtils.triangulateShape(c2, []); } catch { tris = []; }
+  const g = new THREE.BufferGeometry();
+  const lift = normal.clone().multiplyScalar(0.01);
+  g.setAttribute('position', new THREE.Float32BufferAttribute(ptsW.flatMap(p => { const q = p.clone().add(lift); return [q.x, q.y, q.z]; }), 3));
+  g.setIndex(tris.flat());
+  return g;
+}
+
+export class Viewer {
+  constructor(host, opts = {}) {
+    this.host = host; this.o = opts;
+    this.lowPower = !!opts.lowPower;
+    host.classList.add('v3d');
+    host.innerHTML = '<canvas class="v3d-canvas"></canvas><div class="pins3d"></div>';
+    this.canvas = host.querySelector('canvas'); this.pinLayer = host.querySelector('.pins3d');
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: !this.lowPower, alpha: true, preserveDrawingBuffer: false });
+    this.renderer.localClippingEnabled = false;
+    this.setLowPower(this.lowPower);
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(45, 1, 0.05, 5000);
+    this.camera.position.set(20, 20, 20);
+    this.controls = new OrbitControls(this.camera, this.canvas);
+    this.controls.enableDamping = true; this.controls.dampingFactor = 0.15; this.controls.screenSpacePanning = true;
+    this.controls.addEventListener('change', () => this.request());
+    this.controls.addEventListener('start', () => { this.moving = true; this.host.classList.add('moving'); });
+    this.controls.addEventListener('end', () => { this.moving = false; this.host.classList.remove('moving'); this.scheduleOcclusion(); });
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x7d8597, 1.6));
+    this.sun = new THREE.DirectionalLight(0xffffff, 1.3); this.scene.add(this.sun); this.scene.add(this.sun.target);
+    this.modelsRoot = new THREE.Group(); this.scene.add(this.modelsRoot);
+    this.areaRoot = new THREE.Group(); this.scene.add(this.areaRoot);
+    this.draftRoot = new THREE.Group(); this.scene.add(this.draftRoot);
+    this.models = new Map();   // id -> { rec, outer, inner, obj }
+    this.items = []; this.other = []; this.pinEls = new Map();
+    this.cutY = null; this.plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+    this.raycaster = new THREE.Raycaster();
+    this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(host);
+    this.bindPointer();
+    this.resize();
+  }
+
+  destroy() { this.ro.disconnect(); cancelAnimationFrame(this.raf); this.controls.dispose(); this.renderer.dispose(); this.dead = true; }
+  setLowPower(on) {
+    this.lowPower = on;
+    this.renderer.setPixelRatio(on ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.models?.forEach(m => m.obj.traverse(o => { if (o.isPoints) o.material.size = on ? 1.5 : 2; }));
+    if (this.camera) this.resize();
+  }
+  resize() {
+    const w = this.host.clientWidth, h = this.host.clientHeight;
+    if (!w || !h || !this.camera) return;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    this.request();
+  }
+  request() { if (!this.raf && !this.dead) this.raf = requestAnimationFrame(() => this.frame()); }
+  frame() {
+    this.raf = null;
+    const moved = this.controls.update();
+    if (this.anim) { const done = this.anim(); if (done) this.anim = null; }
+    this.sun.position.copy(this.camera.position).add(new THREE.Vector3(10, 30, 10)); this.sun.target.position.copy(this.controls.target);
+    this.renderer.render(this.scene, this.camera);
+    this.layoutPins();
+    if (moved || this.anim) this.request();
+    if (this.o.onFrame) this.o.onFrame();
+  }
+
+  // ------------------------------------------------------------ models
+  // rec: { id, unit factor via scale, upAxis, tf:{x,y,z,rot,s}, visible }
+  addModel(rec, obj) {
+    this.removeModel(rec.id);
+    const outer = new THREE.Group(), inner = new THREE.Group();
+    inner.add(obj); outer.add(inner);
+    outer.userData.modelId = rec.id;
+    this.modelsRoot.add(outer);
+    this.models.set(rec.id, { rec, outer, inner, obj });
+    obj.traverse(o => { if (o.isPoints) o.material.size = this.lowPower ? 1.5 : 2; });
+    this.updateModel(rec);
+  }
+  updateModel(rec) {
+    const m = this.models.get(rec.id); if (!m) return;
+    m.rec = rec;
+    const s = rec.unitScale || 1;
+    m.inner.scale.setScalar(s);
+    m.inner.rotation.set(rec.upAxis === 'z' ? -Math.PI / 2 : 0, 0, 0);
+    const tf = rec.tf || {};
+    m.outer.position.set(tf.x || 0, tf.y || 0, tf.z || 0);
+    m.outer.rotation.set(0, (tf.rot || 0) * Math.PI / 180, 0);
+    m.outer.scale.setScalar(tf.s || 1);
+    m.outer.visible = rec.visible !== false;
+    m.outer.updateMatrixWorld(true);
+    this.request();
+  }
+  removeModel(id) { const m = this.models.get(id); if (!m) return; this.modelsRoot.remove(m.outer); this.models.delete(id); this.request(); }
+  bounds(onlyVisible = true) {
+    const b = new THREE.Box3();
+    this.models.forEach(m => { if (!onlyVisible || m.outer.visible) b.expandByObject(m.outer); });
+    return b;
+  }
+  // point stored in a model's own frame (metres, y-up, before alignment) <-> world
+  toWorld(modelId, p) { const m = this.models.get(modelId); const v = V3(p); return m ? m.outer.localToWorld(v) : v; }
+  toLocal(modelId, v) { const m = this.models.get(modelId); return arr(m ? m.outer.worldToLocal(v.clone()) : v); }
+
+  // ------------------------------------------------------------ camera
+  setView(kind, box = null) {
+    const b = box || this.bounds();
+    if (b.isEmpty()) return;
+    const c = b.getCenter(new THREE.Vector3()), size = b.getSize(new THREE.Vector3()).length() || 10;
+    const d = size * (this.camera.aspect < 1 ? 1.25 : 0.85);
+    const dir = { iso: [1, 0.8, 1.15], top: [0, 1, 0.0001], front: [0, 0.12, 1], side: [1, 0.12, 0], back: [0, 0.12, -1] }[kind] || [1, 0.8, 1.15];
+    const to = c.clone().add(new THREE.Vector3(...dir).normalize().multiplyScalar(d));
+    this.camera.near = Math.max(0.01, size / 2000); this.camera.far = size * 20 + 100; this.camera.updateProjectionMatrix();
+    this.animateTo(to, c);
+  }
+  animateTo(pos, target, ms = 450) {
+    const p0 = this.camera.position.clone(), t0 = this.controls.target.clone(), st = performance.now();
+    this.anim = () => {
+      const k = Math.min(1, (performance.now() - st) / ms), e = 1 - Math.pow(1 - k, 3);
+      this.camera.position.lerpVectors(p0, pos, e); this.controls.target.lerpVectors(t0, target, e);
+      if (k >= 1) { this.scheduleOcclusion(); return true; }
+      return false;
+    };
+    this.request();
+  }
+  getCam() { return { p: arr(this.camera.position), t: arr(this.controls.target) }; }
+  setCam(c, animate = true) { if (!c) return; animate ? this.animateTo(V3(c.p), V3(c.t)) : (this.camera.position.copy(V3(c.p)), this.controls.target.copy(V3(c.t)), this.request()); }
+  focusOn(worldPt, dist = null) {
+    const dir = this.camera.position.clone().sub(this.controls.target);
+    const L = dist || Math.min(Math.max(dir.length(), 3), 14);
+    this.animateTo(worldPt.clone().add(dir.setLength(L)), worldPt.clone());
+  }
+
+  // ------------------------------------------------------------ section cut (horizontal, keeps what is below)
+  setCut(y) {
+    this.cutY = y;
+    if (y == null) this.renderer.clippingPlanes = [];
+    else { this.plane.constant = y; this.renderer.clippingPlanes = [this.plane]; }
+    this.request(); this.scheduleOcclusion();
+  }
+
+  // ------------------------------------------------------------ picking
+  ndc(cx, cy) {
+    const r = this.canvas.getBoundingClientRect();
+    return new THREE.Vector2((cx - r.left) / r.width * 2 - 1, -(cy - r.top) / r.height * 2 + 1);
+  }
+  pickables() {
+    const out = [];
+    this.models.forEach(m => { if (m.outer.visible) m.outer.traverse(o => { if ((o.isMesh || o.isPoints) && o.visible && !o.userData.noPick) out.push(o); }); });
+    return out;
+  }
+  pick(cx, cy) {
+    this.raycaster.setFromCamera(this.ndc(cx, cy), this.camera);
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    this.raycaster.params.Points.threshold = Math.max(0.01, dist * 0.006);
+    const hits = this.raycaster.intersectObjects(this.pickables(), false)
+      .filter(h => this.cutY == null || h.point.y <= this.cutY + 1e-4);
+    if (!hits.length) return null;
+    // for point clouds take the hit nearest to the ray among the closest few
+    let h = hits[0];
+    if (h.object.isPoints) { const near = hits.filter(x => x.distance < h.distance + this.raycaster.params.Points.threshold * 3); h = near.sort((a, b) => a.distanceToRay - b.distanceToRay)[0]; }
+    let o = h.object; while (o && o.userData.modelId == null) o = o.parent;
+    const modelId = o?.userData.modelId;
+    let normal = null;
+    if (h.face) normal = h.face.normal.clone().transformDirection(h.object.matrixWorld);
+    return { point: h.point.clone(), modelId, local: this.toLocal(modelId, h.point), normal, member: memberAt(h), distance: h.distance };
+  }
+
+  // ------------------------------------------------------------ pointer (click vs drag), dbl-click, pin dragging
+  bindPointer() {
+    let down = null;
+    this.canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: performance.now(), n: (down?.n || 0) }; });
+    this.canvas.addEventListener('pointerup', (e) => {
+      if (!down) return;
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      if (moved < 6 && performance.now() - down.t < 600 && e.button === 0) this.o.onClick?.(e);
+      down = null;
+    });
+    this.canvas.addEventListener('dblclick', (e) => this.o.onDblClick?.(e));
+    this.canvas.addEventListener('pointermove', (e) => { if (!this.moving && !down) this.o.onHover?.(e); });
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    // dragging pins / vertices (HTML elements)
+    this.pinLayer.addEventListener('pointerdown', (e) => {
+      const el = e.target.closest('[data-pin],[data-vx]');
+      if (!el) return;
+      e.stopPropagation();
+      const id = el.dataset.pin || el.dataset.vid, vi = el.dataset.vx != null ? +el.dataset.vx : null;
+      const start = { x: e.clientX, y: e.clientY }; let dragging = false;
+      el.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        if (!dragging && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 5 && this.o.canDrag?.(id, vi)) { dragging = true; this.controls.enabled = false; el.classList.add('drag'); }
+        if (dragging) { el.style.pointerEvents = 'none'; const hit = this.pick(ev.clientX, ev.clientY); el.style.pointerEvents = ''; if (hit) this.o.onDrag?.(id, vi, hit, false); }
+      };
+      const up = (ev) => {
+        el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
+        this.controls.enabled = true; el.classList.remove('drag');
+        if (dragging) { el.style.pointerEvents = 'none'; const hit = this.pick(ev.clientX, ev.clientY); el.style.pointerEvents = ''; this.o.onDrag?.(id, vi, hit, true); }
+        else if (vi == null) this.o.onPinClick?.(id, ev);
+      };
+      el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    });
+  }
+
+  // ------------------------------------------------------------ pins + areas
+  // item: { id, floorId (model), shape, pts (model frame), label, color, kind:'defect'|'test', sel, faded }
+  setItems(items, other = []) {
+    this.items = items; this.other = other;
+    // areas
+    this.areaRoot.clear();
+    for (const it of [...other.map(x => ({ ...x, faded: true })), ...items]) {
+      if (it.shape === 'point' || !this.models.has(it.floorId) || !this.models.get(it.floorId).outer.visible) continue;
+      const pw = it.pts.map(p => this.toWorld(it.floorId, p));
+      const col = new THREE.Color(it.color);
+      if (it.shape === 'line') {
+        const lg = new THREE.BufferGeometry().setFromPoints(pw);
+        const ln = new THREE.Line(lg, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: it.faded ? 0.3 : 1, depthTest: false }));
+        ln.renderOrder = 3; this.areaRoot.add(ln);
+        continue;
+      }
+      if (pw.length >= 3) {
+        const fill = new THREE.Mesh(triangulate(pw), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: it.faded ? 0.12 : it.sel ? 0.45 : 0.32, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }));
+        fill.renderOrder = 2; this.areaRoot.add(fill);
+      }
+      const lg = new THREE.BufferGeometry().setFromPoints([...pw, pw[0]]);
+      const ln = new THREE.Line(lg, new THREE.LineBasicMaterial({ color: it.sel ? 0x1f3a5f : col, transparent: true, opacity: it.faded ? 0.35 : 1, depthTest: false }));
+      ln.renderOrder = 3; this.areaRoot.add(ln);
+    }
+    // pin elements
+    const keep = new Set();
+    const all = [...other.map(x => ({ ...x, faded: true })), ...items];
+    for (const it of all) {
+      const key = (it.faded ? 'o:' : '') + it.id;
+      keep.add(key);
+      let el = this.pinEls.get(key);
+      if (!el) { el = document.createElement('div'); this.pinLayer.appendChild(el); this.pinEls.set(key, el); }
+      const shapeCls = it.kind === 'test' ? 'tst' : it.shape === 'point' ? 'pt' : 'ar';
+      el.className = `pin3d ${shapeCls}${it.sel ? ' sel' : ''}${it.faded ? ' faded' : ''}${it.noLabel ? ' nolabel' : ''}`;
+      el.style.setProperty('--c', it.color); el.style.setProperty('--t', it.textColor || '#fff');
+      el.innerHTML = it.kind === 'test' ? `<i></i>${it.noLabel ? '' : `<b>${escHtml(it.label)}</b>`}` : `<span>${it.noLabel ? '' : escHtml(it.label)}</span>`;
+      if (it.faded) delete el.dataset.pin; else el.dataset.pin = it.id;
+      const vis = this.models.get(it.floorId)?.outer.visible;
+      el._w = vis && it.pts?.length ? this.toWorld(it.floorId, it.shape === 'point' ? it.pts[0] : centroid3(it.pts)) : null;
+      el._occ = el._occ || false;
+    }
+    for (const [k, el] of this.pinEls) if (!keep.has(k)) { el.remove(); this.pinEls.delete(k); }
+    // vertex handles for the selected area
+    this.pinLayer.querySelectorAll('.vx3d').forEach(x => x.remove());
+    const sel = items.find(i => i.sel && i.shape !== 'point' && i.editVerts);
+    if (sel) sel.pts.forEach((p, i) => { const v = document.createElement('div'); v.className = 'vx3d'; v.dataset.vx = i; v.dataset.vid = sel.id; v._w = this.toWorld(sel.floorId, p); this.pinLayer.appendChild(v); });
+    this.request(); this.scheduleOcclusion();
+  }
+  layoutPins() {
+    const w = this.host.clientWidth, h = this.host.clientHeight, v = new THREE.Vector3();
+    const place = (el) => {
+      if (!el._w || (this.cutY != null && el._w.y > this.cutY + 0.05)) { el.style.display = 'none'; return; }
+      v.copy(el._w).project(this.camera);
+      if (v.z > 1 || v.z < -1) { el.style.display = 'none'; return; }
+      el.style.display = '';
+      el.style.transform = `translate(${(v.x + 1) / 2 * w}px, ${(1 - v.y) / 2 * h}px)`;
+      el.classList.toggle('occ', !!el._occ);
+    };
+    this.pinEls.forEach(place);
+    this.pinLayer.querySelectorAll('.vx3d').forEach(place);
+    this.draftEls?.forEach(place);
+  }
+  scheduleOcclusion() { clearTimeout(this.occT); this.occT = setTimeout(() => this.occlusion(), 180); }
+  occlusion() {
+    if (this.dead || this.moving) return;
+    const objs = this.pickables().filter(o => !o.isPoints);
+    if (!objs.length || this.pinEls.size > 400) { this.pinEls.forEach(el => { el._occ = false; }); this.request(); return; }
+    const ray = new THREE.Raycaster(), cam = this.camera.position;
+    this.pinEls.forEach(el => {
+      if (!el._w) return;
+      const d = el._w.distanceTo(cam);
+      ray.set(cam, el._w.clone().sub(cam).normalize()); ray.far = d;
+      const hit = ray.intersectObjects(objs, false).find(x => this.cutY == null || x.point.y <= this.cutY);
+      el._occ = !!hit && hit.distance < d - Math.max(0.08, d * 0.01);
+    });
+    this.request();
+  }
+
+  // ------------------------------------------------------------ drafts (drawing an area / pending point)
+  // pts: world vectors
+  setDraft(pts = [], { closed = false, hover = null, color = '#ff5a4e' } = {}) {
+    this.draftRoot.clear();
+    this.draftEls?.forEach(e => e.remove()); this.draftEls = [];
+    const all = hover ? [...pts, hover] : pts;
+    if (all.length >= 2) {
+      const lg = new THREE.BufferGeometry().setFromPoints(closed ? [...all, all[0]] : all);
+      const ln = new THREE.Line(lg, new THREE.LineDashedMaterial({ color, dashSize: 0.15, gapSize: 0.08, depthTest: false }));
+      ln.computeLineDistances(); ln.renderOrder = 4; this.draftRoot.add(ln);
+    }
+    if (all.length >= 3 && closed) {
+      const f = new THREE.Mesh(triangulate(all), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.2, side: THREE.DoubleSide, depthWrite: false }));
+      this.draftRoot.add(f);
+    }
+    pts.forEach((p, i) => { const d = document.createElement('div'); d.className = 'dft3d' + (i === 0 ? ' first' : ''); d._w = p; this.pinLayer.appendChild(d); this.draftEls.push(d); });
+    this.request();
+  }
+  screenOf(world) {
+    const v = world.clone().project(this.camera);
+    return { x: (v.x + 1) / 2 * this.host.clientWidth, y: (1 - v.y) / 2 * this.host.clientHeight };
+  }
+
+  // ------------------------------------------------------------ snapshot (for exports): renders a view with pins drawn on top
+  async snapshot({ cam = null, w = 1600, h = 1000, items = null } = {}) {
+    const oldCam = this.getCam(), r = this.renderer;
+    const oldSize = new THREE.Vector2(); r.getSize(oldSize); const oldPR = r.getPixelRatio();
+    r.setPixelRatio(1); r.setSize(w, h, false);
+    this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    if (cam) { this.camera.position.copy(V3(cam.p)); this.controls.target.copy(V3(cam.t)); this.camera.lookAt(this.controls.target); }
+    this.camera.updateMatrixWorld();
+    r.render(this.scene, this.camera);
+    const out = document.createElement('canvas'); out.width = w; out.height = h;
+    const k = out.getContext('2d');
+    k.fillStyle = '#eef1f6'; k.fillRect(0, 0, w, h);
+    k.drawImage(this.canvas, 0, 0, w, h);
+    const v = new THREE.Vector3();
+    for (const it of items || this.items) {
+      if (!it.pts?.length || !this.models.get(it.floorId)?.outer.visible) continue;
+      v.copy(this.toWorld(it.floorId, it.shape === 'point' ? it.pts[0] : centroid3(it.pts))).project(this.camera);
+      if (v.z > 1 || Math.abs(v.x) > 1.05 || Math.abs(v.y) > 1.05) continue;
+      const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h, fs = Math.round(h / 42);
+      k.font = `700 ${fs}px Sarabun, sans-serif`;
+      const tw = Math.max(fs * 1.9, k.measureText(it.label).width + fs * 0.9), th = fs * 1.75;
+      k.fillStyle = it.color; k.strokeStyle = it.sel ? '#1f3a5f' : '#fff'; k.lineWidth = it.sel ? 4 : 2.5;
+      k.beginPath(); k.roundRect(x - tw / 2, y - th / 2, tw, th, it.shape === 'point' && it.kind !== 'test' ? th / 2 : 6); k.fill(); k.stroke();
+      k.fillStyle = it.textColor || '#fff'; k.textAlign = 'center'; k.textBaseline = 'middle'; k.fillText(it.label, x, y + 1);
+    }
+    // restore
+    r.setPixelRatio(oldPR); r.setSize(oldSize.x, oldSize.y, false);
+    this.camera.aspect = oldSize.x / oldSize.y; this.camera.updateProjectionMatrix();
+    this.setCam(oldCam, false);
+    return out;
+  }
+}
+
+function escHtml(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
