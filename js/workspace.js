@@ -321,6 +321,7 @@ function renderTabs() {
       '-',
       { label: '✎ เปลี่ยนชื่อโมเดล', fn: () => renameFloor(f) },
       { label: '⚙ หน่วย / แกนตั้ง / ตำแหน่ง', fn: () => modelSettings(f) },
+      { label: '⟳ แทนที่ด้วยไฟล์รุ่นใหม่ (หมุดเดิมอยู่ครบ)', fn: () => replaceModel(f) },
       ...(S.floors.length > 1 ? [{ label: '⌖ จัดตำแหน่งให้ตรงกับโมเดลอื่น (จับคู่ 2 จุด)', fn: () => startAlign(f) }] : []),
       ...(i > 0 ? [{ label: '↑ ย้ายลำดับขึ้น', fn: () => moveFloor(f, -1) }] : []),
       ...(i < S.floors.length - 1 ? [{ label: '↓ ย้ายลำดับลง', fn: () => moveFloor(f, 1) }] : []),
@@ -420,6 +421,35 @@ async function deleteFloor(f) {
   selectFloor(S.floors[0]?.id || null);
   updateCutRange(); updateEmpty();
 }
+
+// replace the model file (e.g. v1 → v2); the record id, alignment and all marks stay — marks keep their coordinates
+async function replaceModel(f, file = null) {
+  if (!canEdit()) return;
+  if (!file) { const files = await pickFiles({ accept: ACCEPT, multiple: false }); file = files[0]; }
+  if (!file) return;
+  const fmt = detectFormat(file.name);
+  if (!fmt || !FORMATS[fmt]) { toast(`ไม่รองรับไฟล์ “${file.name}” (ไฟล์ .rvt/.skp/.laz ต้องแปลงก่อน)`, 'error', 6000); return; }
+  const n = [...S.defects, ...S.tests].filter(d => d.floorId === f.id).length;
+  if (!(await confirmBox(`แทนที่ไฟล์ของ “${f.name}” ด้วย “${file.name}”? หมุด ${n} จุดบนโมเดลนี้จะอยู่ที่พิกัดเดิม (ไฟล์เดิมถูกย้ายไปโฟลเดอร์สำรอง)`, { ok: 'แทนที่ไฟล์' }))) return;
+  setLoading(`กำลังอ่าน “${file.name}”…`);
+  let buf, obj;
+  try { buf = await file.arrayBuffer(); obj = await parse(fmt, buf, { maxPoints: maxPoints(), onProgress: (m) => setLoading(m) }); }
+  catch (e) { setLoading(null); toast(`อ่านไฟล์ไม่ได้: ${e.message}`, 'error', 7000); return; }
+  try {
+    setLoading('กำลังบันทึกไฟล์โมเดล…');
+    const st = await storeFile(buf, (m) => setLoading(m));
+    const oldIds = f.blobIds || [];
+    Object.assign(f, { format: fmt, fileName: file.name, bytes: file.size, blobIds: st.blobIds, gz: st.gz, stored: st.stored, replacedAt: Date.now(), replacedBy: await whoAmI() });
+    await saveModel(f);
+    for (const id of oldIds) await db.delBlob(id);
+    S.viewer.addModel(viewRec(f), obj);
+    S.loaded.set(f.id, f.blobIds.join(','));
+    setLoading(null);
+    updateCutRange(); renderPins();
+    toast(`แทนที่ไฟล์แล้ว — หมุด ${n} จุดอยู่ครบ${sync.REMOTE ? ' (กำลังอัปโหลดขึ้นระบบกลาง)' : ''}`, 'ok', 5000);
+  } catch (e) { setLoading(null); console.error(e); toast('แทนที่ไฟล์ไม่สำเร็จ: ' + e.message, 'error', 6000); }
+}
+window.__ir3.replaceModel = (file) => replaceModel(curFloor(), file);
 
 function modelInfo(f) {
   const m = S.viewer?.models.get(f.id);

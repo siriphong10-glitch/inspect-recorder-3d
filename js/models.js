@@ -259,7 +259,7 @@ async function parseIfc(buf, onProgress = () => {}) {
 }
 
 // ---------- structure model from Claude (members with section profiles), coordinates x=E, y=N, z=EL
-const KIND = { COL: ['เสา', 0x5b6b86], BM: ['คาน', 0x9aa6bb], BR: ['ค้ำยัน', 0xc97b3c] };
+const KIND = { COL: ['เสา', 0x5b6b86], BM: ['คาน', 0x9aa6bb], SB: ['คานรอง', 0x6f9fd8], BR: ['ค้ำยัน', 0xc97b3c], HB: ['ค้ำยันแนวราบ', 0xd1495b], ST: ['บันได', 0x2a9d8f] };
 function profileShape(p) {
   const t = p[0], n = p.slice(1).split('X').map(v => Number(v) / 1000);
   let pts, d;
@@ -292,13 +292,18 @@ export function buildStructure(data) {
     const [sh, d] = profileShape(m.prof || m.mark || 'B200');
     const g = new THREE.ExtrudeGeometry(sh, { depth: L, bevelEnabled: false });
     const mesh = new THREE.Mesh(g, mat(m.kind, m.fp));
-    const o = A.clone(); if (m.kind === 'BM') o.add(V.clone().multiplyScalar(-d / 2)); // beam top at the given level
+    const o = A.clone(); if (['BM', 'SB', 'ST'].includes(m.kind) && Math.abs(m.a[2] - m.b[2]) < 1e-6) o.add(V.clone().multiplyScalar(-d / 2)); // beam top at the given level
     const mx = new THREE.Matrix4().makeBasis(U, V, D); mx.setPosition(o); mesh.applyMatrix4(mx);
     let label;
     if (m.kind === 'COL') label = `เสา ${near(GX, m.a[0]) || m.a[0]}/${near(GY, m.a[1]) || m.a[1]}`;
-    else { const onX = Math.abs(m.a[1] - m.b[1]) < 1e-6; label = `${KIND[m.kind]?.[0] || 'ชิ้นส่วน'} แนว ${onX ? (near(GY, m.a[1]) || m.a[1]) : (near(GX, m.a[0]) || m.a[0])}`; }
+    else {
+      const onX = Math.abs(m.a[1] - m.b[1]) < 1e-6, onY = Math.abs(m.a[0] - m.b[0]) < 1e-6;
+      const ln = onX ? near(GY, m.a[1]) : onY ? near(GX, m.a[0]) : null;
+      label = `${KIND[m.kind]?.[0] || 'ชิ้นส่วน'}${ln ? ' แนว ' + ln : ''} EL ${Math.max(m.a[2], m.b[2]).toFixed(3)}`;
+      if (m.kind === 'ST' && m.note) label = m.note;
+    }
     mesh.name = m.id;
-    mesh.userData.member = { id: m.id, mark: m.mark || '', prof: m.prof || '', label, kind: KIND[m.kind]?.[0] || '', fp: !!m.fp, src: m.src || '', note: m.note || '', len: +L.toFixed(3) };
+    mesh.userData.member = { id: m.id, mark: m.mark || '', prof: (m.prof || '') + (m.est ? ' (ประมาณ)' : ''), label, kind: KIND[m.kind]?.[0] || '', fp: !!m.fp, src: m.src || '', note: m.note || '', len: +L.toFixed(3) };
     root.add(mesh);
   }
   // grid lines at the base level (not pickable)
