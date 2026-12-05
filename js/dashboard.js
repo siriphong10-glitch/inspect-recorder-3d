@@ -290,7 +290,7 @@ function testsHtml(TR, groupBy) {
         <div class="dt-head"><b>${esc(x.t.short)}</b><span>บันทึกผลแล้ว ${x.items.length - x.c.none}/${x.items.length} จุด</span></div>
         ${lvBar(x.c, x.items.length)}
         ${S ? `<div class="dt-stats">
-          <div><span>${esc(x.m.label)} เฉลี่ย</span><b>${fmtN(S.mean, d)}</b><i>${esc(x.m.unit)}</i>${x.meanBand ? `<em style="background:${levelColor(x.meanBand.level)}">${esc(x.meanBand.label)}</em>` : ''}</div>
+          <div><span>${esc(/เฉลี่ย/.test(x.m.label) ? x.m.label : x.m.label + ' เฉลี่ย')}</span><b>${fmtN(S.mean, d)}</b><i>${esc(x.m.unit)}</i>${x.meanBand ? `<em style="background:${levelColor(x.meanBand.level)}">${esc(x.meanBand.label)}</em>` : ''}</div>
           <div><span>ต่ำสุด / สูงสุด</span><b>${fmtN(S.min, d)} / ${fmtN(S.max, d)}</b></div>
           ${S.n >= 3 ? `<div><span>ส่วนเบี่ยงเบนมาตรฐาน</span><b>${fmtN(S.sd, d)}</b><i>CoV ${fmtN(S.cov, 1)}%</i></div>` : ''}
           <div><span>จำนวนค่าที่ใช้</span><b>${S.n}</b></div></div>` : '<p class="muted" style="font-size:13px;margin:4px 0">ยังไม่มีค่าที่ใช้คำนวณได้</p>'}
@@ -299,7 +299,7 @@ function testsHtml(TR, groupBy) {
         </tbody></table>
         ${x.watch.length ? `<div class="dt-watch"><b>จุดที่ไม่ผ่าน / ต้องเฝ้าระวัง (${x.watch.length})</b>
           <div>${x.watch.slice(0, 40).map(w => `<a href="#" data-goto="${w.s.id}" data-mode="test" data-fl="${w.s._found?.id || w.s.floorId}" title="${esc(w.grade)}${w.s.place ? ' • ' + esc(w.s.place) : ''}" style="--c:${levelColor(w.level)}">${esc(w.code)}${w.val != null ? ` <small>${fmtN(w.val, d)}</small>` : ''}</a>`).join('')}${x.watch.length > 40 ? ` <span class="muted">และอีก ${x.watch.length - 40}</span>` : ''}</div></div>` : (x.c.ok ? '<div class="dt-allok">✓ ทุกจุดที่ประเมินได้ผ่านเกณฑ์</div>' : '')}
-        ${x.m.fallback ? `<p class="db-note">แสดง${esc(x.m.label)}แทน${esc(x.m.fallback)} เพราะจุดส่วนใหญ่ยังคำนวณ${esc(x.m.fallback)}ไม่ได้ (ข้อมูลประกอบยังไม่ครบ)</p>` : ''}${x.t.criteriaNote ? `<p class="db-note">เกณฑ์: ${esc(x.t.criteriaNote)}</p>` : ''}
+        ${x.m.fallback ? `<p class="db-note">สรุปจาก “${esc(x.m.label)}” แทน “${esc(x.m.fallback)}” เนื่องจากจุดส่วนใหญ่ยังกรอกข้อมูลไม่ครบพอจะคำนวณ ${esc(x.m.fallback)} จึงยังประเมินผ่าน/ไม่ผ่านไม่ได้</p>` : ''}${x.t.criteriaNote ? `<p class="db-note">เกณฑ์: ${esc(x.t.criteriaNote)}</p>` : ''}
       </div>`; }).join('')}</div></section>`;
   return summary + detail;
 }
