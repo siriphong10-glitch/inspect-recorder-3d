@@ -542,3 +542,33 @@ body:has(.ws) { overflow: hidden; }
 }
 @media (max-width: 860px) { .fpick .fname { display: inline-block; min-width: 3em; max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; } }
 @media (max-width: 480px) { .fpick .cnt { display: none; } .fpick { max-width: 56vw; } }
+/* dashboard — test results */
+.db-scroll { overflow-x: auto; }
+.dt-sum td, .dt-grp td { vertical-align: top; }
+.dt-sum td.ok, .dt-grp td.ok { color: #2e7d32; font-weight: 600; }
+.dt-sum td.warn, .dt-grp td.warn { color: #ef8a00; font-weight: 600; }
+.dt-sum td.bad, .dt-grp td.bad { color: #d32f2f; font-weight: 600; }
+.dt-metric { font-size: 11.5px; font-weight: 400; }
+.dt-band { font-size: 11.5px; font-weight: 600; }
+.pp { font-weight: 700; }
+.db-note { font-size: 11.5px; color: var(--ink-3); margin: 8px 0 0; line-height: 1.45; }
+.db-tests2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
+.dt-h3 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.db-ctl { width: auto; margin-left: auto; font-size: 12.5px; }
+.db-ctl button { flex: none; padding: 3px 10px; }
+.db-ctl-txt { display: none; }
+.dt-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; margin: 4px 0 10px; }
+.dt-stats > div { display: flex; flex-direction: column; background: #f6f8fa; border-radius: 8px; padding: 6px 9px; }
+.dt-stats span { font-size: 11.5px; color: var(--ink-3); }
+.dt-stats b { font-size: 18px; font-variant-numeric: tabular-nums; color: var(--ink); line-height: 1.25; }
+.dt-stats i { font-style: normal; font-size: 11.5px; color: var(--ink-2); }
+.dt-stats em { font-style: normal; align-self: flex-start; color: #fff; font-size: 11px; font-weight: 700; border-radius: 4px; padding: 0 6px; margin-top: 2px; }
+.dt-grp { font-size: 12.5px; }
+.dt-grp th { font-size: 11.5px; line-height: 1.15; }
+.dt-watch { margin-top: 10px; font-size: 12.5px; }
+.dt-watch > div { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+.dt-watch a { border: 1.5px solid var(--c); border-left-width: 5px; border-radius: 5px; padding: 1px 7px; color: var(--ink); text-decoration: none; font-weight: 600; }
+.dt-watch a small { font-weight: 400; color: var(--ink-2); }
+.dt-allok { margin-top: 8px; font-size: 12.5px; color: #2e7d32; font-weight: 600; }
+.dash-export .db-tests2 { grid-template-columns: 1fr 1fr; }
+@media (max-width: 700px) { .db-tests2 { grid-template-columns: 1fr; } .dt-stats { grid-template-columns: 1fr; } }

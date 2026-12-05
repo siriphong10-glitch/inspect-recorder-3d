@@ -1107,6 +1107,20 @@ async function place(shape, pts, hit, world = null) {
   else await createDefect(shape, ok.pts, ok.hit);
 }
 
+// structural element group for a model member (used to group test results), e.g. เสา / คาน / บันได
+function elementOfMember(m) {
+  if (!m) return '';
+  const k = `${m.kind || ''} ${m.label || ''}`;
+  if (/เสา|IfcColumn/i.test(k)) return 'เสา';
+  if (/บันได|IfcStair/i.test(k)) return 'บันได';
+  if (/คาน|IfcBeam/i.test(k)) return 'คาน';
+  if (/พื้น|IfcSlab/i.test(k)) return 'พื้น';
+  if (/ผนัง|IfcWall/i.test(k)) return 'ผนัง';
+  if (/ฐานราก|IfcFooting/i.test(k)) return 'ฐานราก';
+  if (/ค้ำยัน|IfcMember/i.test(k)) return m.kind || 'ค้ำยัน';
+  return m.kind || '';
+}
+
 async function createTest(pts, hit) {
   const p = P();
   const ids = (settingsOf(p).lastSet || ['upv']).filter(id => typeDef(p, id));
@@ -1114,7 +1128,7 @@ async function createTest(pts, hit) {
   const tests = {}, codes = {};
   ids.forEach(id => { tests[id] = {}; codes[id] = nextCode(p, S.tests, typePrefix(p, id), Object.values(codes)); });
   const d = { id: uid(), projectId: p.id, floorId: hit.modelId, layer: 'test', shape: 'point', pts,
-    code: codes[ids[0]], codes, role: '', element: hit.member?.label || '', place: '', tests, photoIds: [], createdAt: Date.now(), createdBy };
+    code: codes[ids[0]], codes, role: '', element: elementOfMember(hit.member), place: hit.member?.label || '', tests, photoIds: [], createdAt: Date.now(), createdBy };
   if (hit.member) d.member = hit.member;
   await db.put('defects', d);
   S.tests.push(d);

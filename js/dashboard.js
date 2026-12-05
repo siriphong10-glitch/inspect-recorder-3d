@@ -3,7 +3,7 @@ import { $, $$, esc, h, toast, download, loadScript, naturalCmp, safeName, thaiD
 import { polyArea3 } from './viewer3d.js';
 import { fieldByRole, severityInfo, NO_SEVERITY_COLOR, defectTitle, TYPE_LABELS } from './templates.js';
 import { presentItems, overheadView, isOverhead } from './overhead.js';
-import { allTypes, evalTest, LEVEL, levelColor, codeOf, stationLabel } from './tests.js';
+import { allTypes, evalTest, LEVEL, levelColor, codeOf, stationLabel, bandOf, ROLES } from './tests.js';
 
 const NAVY = '#2c5282';
 const LEVEL_ORDER = ['ok', 'warn', 'bad', 'na', 'info', 'none'];
@@ -96,6 +96,83 @@ export function computeStats({ project, floors, defects: rawD, tests: rawT }) {
   };
 }
 
+
+// ------------------------------------------------------------------ test results: statistics per method and per group
+const num = (v) => (v === '' || v == null || isNaN(+v) ? null : +v);
+// the value summarised for each method (what an engineer would average / quote in the report)
+const METRIC = {
+  ferro: { label: 'ระยะหุ้มต่ำสุด', unit: 'มม.', dec: 0, get: (e, v) => num(v.coverMin) },
+  upv: { label: 'ความเร็วคลื่น', unit: 'm/s', dec: 0 },
+  rebound: { label: 'ค่ารีบาวด์ตัวแทน (R)', unit: '', dec: 1 },
+  core: { label: 'กำลังอัดหลังปรับแก้', unit: 'กก./ตร.ซม.', dec: 0 },
+  halfcell: { label: 'ศักย์ไฟฟ้าติดลบมากที่สุด (CSE)', unit: 'mV', dec: 0 },
+  carbonation: { label: 'ความลึกคาร์บอเนชันสูงสุด', unit: 'มม.', dec: 1, get: (e, v) => num(v.depthMax) ?? num(v.depthAvg) },
+  chloride: { label: 'ปริมาณคลอไรด์', unit: '% โดยน้ำหนักซีเมนต์', dec: 3 },
+  hardness: { label: 'Fu ประมาณการ', unit: 'กก./ตร.ซม.', dec: 0 },
+  level: { label: 'ค่าระดับ', unit: 'ม.', dec: 3 },
+  deflection: { label: 'ระยะแอ่นตัว', unit: 'มม.', dec: 1 },
+  plumb: { label: 'ระยะเยื้องแนวดิ่ง', unit: 'มม.', dec: 1, get: (e, v) => num(v.offset) },
+  crack: { label: 'ความกว้างรอยร้าวล่าสุด', unit: 'มม.', dec: 2 },
+  loadtest: { label: 'การคืนตัว', unit: '%', dec: 1 },
+};
+// methods whose criteria bands are applied directly to the summarised value (so the average can be graded too)
+const BAND_ON_VALUE = new Set(['upv', 'rebound', 'halfcell', 'chloride']);
+function metricOf(t) {
+  if (METRIC[t.id]) return METRIC[t.id];
+  const f = t.evalField && (t.fields || []).find(x => x.key === t.evalField);
+  return { label: f?.label || 'ค่าที่ใช้ประเมิน', unit: f?.unit || '', dec: 2 };
+}
+function statsOf(vals) {
+  const n = vals.length;
+  if (!n) return null;
+  const mean = vals.reduce((a, b) => a + b, 0) / n;
+  const sd = n > 1 ? Math.sqrt(vals.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1)) : null;
+  return { n, mean, min: Math.min(...vals), max: Math.max(...vals), sd, cov: sd != null && mean ? Math.abs(sd / mean) * 100 : null };
+}
+export const GROUP_BY = { element: 'ชิ้นส่วนโครงสร้าง', role: 'ประเภทจุด', model: 'โมเดล' };
+export function groupKeyOf(st, by, floorName) {
+  if (by === 'role') return st.role ? ROLES[st.role] || st.role : 'ไม่ระบุประเภทจุด';
+  if (by === 'model') return floorName(st._found?.id || st.floorId) || 'ไม่ระบุโมเดล';
+  return st.element || st.member?.kind || 'ไม่ระบุชิ้นส่วน';
+}
+const EVAL_LEVELS = ['ok', 'warn', 'bad'];
+function countLv(items) { const c = { ok: 0, warn: 0, bad: 0, na: 0, info: 0, none: 0 }; items.forEach(x => { c[x.level] = (c[x.level] || 0) + 1; }); return c; }
+const passPct = (c) => { const ev = c.ok + c.warn + c.bad; return ev ? Math.round(c.ok / ev * 100) : null; };
+
+export function computeTestResults(project, tests, floorName, groupBy = 'element') {
+  const types = allTypes(project, { includeHidden: true }).map(t => {
+    const sts = tests.filter(s => s.tests?.[t.id]);
+    if (!sts.length) return null;
+    const m = metricOf(t);
+    const items = sts.map(s => {
+      const e = evalTest(project, s, t.id);
+      const level = e.level || 'none';
+      let val = m.get ? m.get(e, s.tests[t.id] || {}) : num(e.value);
+      if (level === 'na' || level === 'none') val = null;
+      return { s, code: codeOf(s, t.id), level, grade: e.grade || '', val, group: groupKeyOf(s, groupBy, floorName) };
+    });
+    const vals = items.map(x => x.val).filter(v => v != null && isFinite(v));
+    const st = statsOf(vals);
+    let meanBand = null;
+    if (st && BAND_ON_VALUE.has(t.id) || (st && (t.custom || t.evalField))) {
+      let bands = t.bands?.default;
+      if (t.id === 'upv') {
+        const grps = new Set(sts.map(s => s.tests.upv?.group || t.defaultVariant));
+        bands = grps.size === 1 ? t.bands?.[[...grps][0]] : null;
+      }
+      meanBand = bands ? bandOf(bands, st.mean) : null;
+    }
+    const groups = new Map();
+    items.forEach(x => { if (!groups.has(x.group)) groups.set(x.group, []); groups.get(x.group).push(x); });
+    const groupRows = [...groups.entries()].map(([g, arr]) => ({ group: g, n: arr.length, c: countLv(arr), st: statsOf(arr.map(x => x.val).filter(v => v != null && isFinite(v))) }))
+      .sort((a, b) => naturalCmp(a.group, b.group));
+    const watch = items.filter(x => x.level === 'bad' || x.level === 'warn').sort((a, b) => (a.level === b.level ? naturalCmp(a.code, b.code) : a.level === 'bad' ? -1 : 1));
+    return { t, m, items, c: countLv(items), st, meanBand, groupRows, watch };
+  }).filter(Boolean);
+  const all = types.flatMap(x => x.items);
+  return { types, c: countLv(all), total: all.length, recorded: all.filter(x => x.level !== 'none').length };
+}
+
 const bar = (label, n, max, color, extra = '', title = '') => `
   <div class="db-row" ${extra} title="${esc(title || `${label}: ${n}`)}">
     <span class="db-lab">${esc(label)}</span>
@@ -108,6 +185,9 @@ export function renderDashboard(root, ctx) {
   const { project: p, editable } = ctx;
   const st = computeStats(ctx);
   const T = st.totals;
+  const groupBy = GROUP_BY[localStorage.getItem('ir3_dash_group')] ? localStorage.getItem('ir3_dash_group') : 'element';
+  const TR = computeTestResults(p, presentItems(p, ctx.floors, ctx.tests || []), st.floorName, groupBy);
+  const evN = TR.c.ok + TR.c.warn + TR.c.bad;
   const sevMax = Math.max(1, ...st.sevList.map(s => s.n));
   const urgMax = Math.max(1, ...st.urgList.map(s => s.n));
   const headTop = st.headList.slice(0, 10);
@@ -127,7 +207,7 @@ export function renderDashboard(root, ctx) {
       <div class="kpi"><span>ระดับรุนแรงที่สุด</span><b style="color:#c62828">${T.worst}</b><small>${pct(T.worst, T.defects)}% ของจุดทั้งหมด</small></div>
       <div class="kpi"><span>เร่งด่วน</span><b style="color:#c2410c">${T.urgent}</b><small>${pct(T.urgent, T.defects)}% ของจุดทั้งหมด</small></div>
       <div class="kpi"><span>พื้นที่เสียหายรวม</span><b>${T.areaN ? T.area.toFixed(1) : '–'}</b><small>${T.areaN ? `ตร.ม. จาก ${T.areaN} พื้นที่ที่วาดบนโมเดล` : 'ยังไม่มีพื้นที่ที่คำนวณได้'}</small></div>
-      <div class="kpi"><span>การทดสอบ</span><b>${T.testRec}<i>/${T.testTotal}</i></b><small>บันทึกผลแล้ว ${pct(T.testRec, T.testTotal)}% (${T.tests} จุด)</small></div>
+      <div class="kpi"><span>ผลการทดสอบ</span>${evN ? `<b style="color:${levelColor('ok')}">${pct(TR.c.ok, evN)}<i>%</i></b><small>ผ่านเกณฑ์ ${TR.c.ok}/${evN} รายการ${TR.c.bad ? ` • ไม่ผ่าน ${TR.c.bad}` : ''}${TR.c.warn ? ` • เฝ้าระวัง ${TR.c.warn}` : ''}</small>` : `<b>${T.testRec}<i>/${T.testTotal}</i></b><small>บันทึกผลแล้ว ${pct(T.testRec, T.testTotal)}% (${T.tests} จุด)</small>`}</div>
     </div>
     <div class="db-grid">
       <section class="db-card"><h3>ระดับความเสียหาย</h3>${st.sevList.map(s => bar(s.label, s.n, sevMax, s.color, '', `${s.label}: ${s.n} จุด (${pct(s.n, T.defects)}%)`)).join('') || '<p class="muted">ยังไม่มีข้อมูล</p>'}</section>
@@ -137,13 +217,7 @@ export function renderDashboard(root, ctx) {
       <section class="db-card wide"><h3>จำนวนจุดความเสียหายแยกตามโมเดล <small>(สีตามระดับความเสียหาย • กดเพื่อเปิดโมเดลนั้น${[...(ctx.defects || []), ...(ctx.tests || [])].some(isOverhead) ? (overheadView(p) === 'structure' ? ' • ตำแหน่งเหนือศีรษะนับเป็นของชั้นโครงสร้างด้านบน' : ' • ตำแหน่งเหนือศีรษะนับเป็นของชั้นที่พบ') : ''})</small></h3>
         ${st.perFloor.map(f => `<div class="db-row click" data-floor="${f.floor.id}" title="${esc(f.floor.name)}: ${f.n} จุด${f.tests ? ` • จุดทดสอบ ${f.tests}` : ''}"><span class="db-lab">${esc(f.floor.name)}</span>${stacked(f.segs, f.n, floorMax)}<span class="db-val">${f.n}</span></div>`).join('') || '<p class="muted">ยังไม่มีโมเดล</p>'}
         <div class="db-legend">${st.sevList.map(s => `<span><i style="background:${s.color}"></i>${esc(s.label)}</span>`).join('')}</div></section>
-      ${st.types.length ? `<section class="db-card wide"><h3>ผลการทดสอบแยกตามวิธี</h3>
-        <div class="db-tests">${st.types.map(x => `<div class="db-test">
-          <div class="dt-head"><b>${esc(x.t.short)}</b><span>บันทึกผลแล้ว ${x.rec}/${x.total} จุด</span></div>
-          <div class="dt-prog"><span style="width:${pct(x.rec, x.total)}%"></span></div>
-          <div class="dt-stack">${LEVEL_ORDER.filter(l => x.lv[l]).map(l => `<span style="flex:${x.lv[l]};background:${l === 'none' ? '#e5e7eb' : levelColor(l)}" title="${esc(LEVEL[l].text)}: ${x.lv[l]}"></span>`).join('')}</div>
-          <div class="dt-grades">${x.grades.map(g => `<span><i style="background:${levelColor(g.level)}"></i>${esc(g.label)} <b>${g.n}</b></span>`).join('')}${x.lv.none ? `<span><i style="background:#e5e7eb"></i>ยังไม่บันทึกค่า <b>${x.lv.none}</b></span>` : ''}</div>
-        </div>`).join('')}</div></section>` : ''}
+      ${testsHtml(TR, groupBy)}
       <section class="db-card"><h3>การลงพื้นที่ (จำนวนจุดที่บันทึกต่อวัน)</h3>
         ${st.days.map(d => `<div class="db-row" title="${d.day}: ความเสียหาย ${d.defects} • ทดสอบ ${d.tests}"><span class="db-lab">${new Date(d.day + 'T00:00').toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: '2-digit' })}</span>
           ${stacked([{ n: d.defects, color: NAVY, label: 'ความเสียหาย' }, { n: d.tests, color: '#0f766e', label: 'จุดทดสอบ' }].filter(s => s.n), d.defects + d.tests, dayMax)}<span class="db-val">${d.defects + d.tests}</span></div>`).join('') || '<p class="muted">ยังไม่มีข้อมูล</p>'}
@@ -164,6 +238,47 @@ export function renderDashboard(root, ctx) {
   root.appendChild(el);
   $$('[data-floor]', el).forEach(r => r.onclick = () => ctx.onGoto('defect', r.dataset.floor));
   $$('[data-goto]', el).forEach(a => a.onclick = (e) => { e.preventDefault(); ctx.onGoto(a.dataset.mode, a.dataset.fl, a.dataset.goto); });
+  $$('[data-gb]', el).forEach(b => b.onclick = () => { try { localStorage.setItem('ir3_dash_group', b.dataset.gb); } catch { /* */ } renderDashboard(root, ctx); });
+}
+
+const fmtN = (v, d) => (v == null || !isFinite(v) ? '–' : v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
+const lvBar = (c, total) => `<div class="dt-stack">${LEVEL_ORDER.filter(l => c[l]).map(l => `<span style="flex:${c[l]};background:${l === 'none' ? '#e5e7eb' : levelColor(l)}" title="${esc(LEVEL[l].text)}: ${c[l]} (${pct(c[l], total)}%)"></span>`).join('')}</div>`;
+const lvCells = (c) => `<td class="ok">${c.ok || ''}</td><td class="warn">${c.warn || ''}</td><td class="bad">${c.bad || ''}</td>`;
+
+function testsHtml(TR, groupBy) {
+  if (!TR.types.length) return '';
+  const evAll = TR.c.ok + TR.c.warn + TR.c.bad;
+  const summary = `<section class="db-card wide"><h3>สรุปผลการทดสอบ <small>(${TR.total} รายการทดสอบ • บันทึกผลแล้ว ${TR.recorded} • ประเมินตามเกณฑ์ได้ ${evAll})</small></h3>
+    ${lvBar(TR.c, TR.total)}
+    <div class="db-legend">${LEVEL_ORDER.filter(l => TR.c[l]).map(l => `<span><i style="background:${l === 'none' ? '#e5e7eb' : levelColor(l)}"></i>${esc(LEVEL[l].text)} ${TR.c[l]}</span>`).join('')}</div>
+    <div class="db-scroll"><table class="db-tbl dt-sum"><thead><tr><th>วิธีทดสอบ</th><th>จุด</th><th>บันทึกแล้ว</th><th>ผ่าน</th><th>เฝ้าระวัง</th><th>ไม่ผ่าน</th><th>% ผ่าน</th><th>ค่าเฉลี่ย</th><th>ต่ำสุด – สูงสุด</th></tr></thead><tbody>
+    ${TR.types.map(x => { const pp = passPct(x.c); return `<tr><td><b>${esc(x.t.short)}</b><div class="muted dt-metric">${esc(x.m.label)}${x.m.unit ? ` (${esc(x.m.unit)})` : ''}</div></td>
+      <td>${x.items.length}</td><td>${x.items.length - x.c.none}</td>${lvCells(x.c)}
+      <td>${pp == null ? '–' : `<span class="pp" style="color:${pp >= 80 ? levelColor('ok') : pp >= 50 ? levelColor('warn') : levelColor('bad')}">${pp}%</span>`}</td>
+      <td>${x.st ? fmtN(x.st.mean, x.m.dec) : '–'}${x.meanBand ? `<div class="dt-band" style="color:${levelColor(x.meanBand.level)}">${esc(x.meanBand.label)}</div>` : ''}</td>
+      <td>${x.st ? `${fmtN(x.st.min, x.m.dec)} – ${fmtN(x.st.max, x.m.dec)}` : '–'}</td></tr>`; }).join('')}
+    </tbody></table></div>
+    <p class="db-note">% ผ่าน คิดจากรายการที่ประเมินตามเกณฑ์ได้ (ไม่รวมรายการที่ยังไม่บันทึกค่า ประเมินไม่ได้ หรือไม่มีเกณฑ์) • ค่าเฉลี่ยไม่รวมรายการที่ประเมินไม่ได้</p></section>`;
+  const ctl = `<span class="db-ctl seg">${Object.entries(GROUP_BY).map(([k, v]) => `<button type="button" data-gb="${k}" class="${groupBy === k ? 'on' : ''}">${v}</button>`).join('')}</span>`;
+  const detail = `<section class="db-card wide"><h3 class="dt-h3">ผลการทดสอบแยกตามวิธีและ${esc(GROUP_BY[groupBy])} ${ctl}<small class="db-ctl-txt">(จัดกลุ่มตาม${esc(GROUP_BY[groupBy])})</small></h3>
+    <div class="db-tests2">${TR.types.map(x => {
+      const S = x.st, d = x.m.dec;
+      return `<div class="db-test">
+        <div class="dt-head"><b>${esc(x.t.short)}</b><span>บันทึกผลแล้ว ${x.items.length - x.c.none}/${x.items.length} จุด</span></div>
+        ${lvBar(x.c, x.items.length)}
+        ${S ? `<div class="dt-stats">
+          <div><span>${esc(x.m.label)} เฉลี่ย</span><b>${fmtN(S.mean, d)}</b><i>${esc(x.m.unit)}</i>${x.meanBand ? `<em style="background:${levelColor(x.meanBand.level)}">${esc(x.meanBand.label)}</em>` : ''}</div>
+          <div><span>ต่ำสุด / สูงสุด</span><b>${fmtN(S.min, d)} / ${fmtN(S.max, d)}</b></div>
+          ${S.n >= 3 ? `<div><span>ส่วนเบี่ยงเบนมาตรฐาน</span><b>${fmtN(S.sd, d)}</b><i>CoV ${fmtN(S.cov, 1)}%</i></div>` : ''}
+          <div><span>จำนวนค่าที่ใช้</span><b>${S.n}</b></div></div>` : '<p class="muted" style="font-size:13px;margin:4px 0">ยังไม่มีค่าที่ใช้คำนวณได้</p>'}
+        <table class="db-tbl dt-grp"><thead><tr><th>${esc(GROUP_BY[groupBy])}</th><th>จุด</th><th>ผ่าน</th><th>เฝ้า<br>ระวัง</th><th>ไม่<br>ผ่าน</th><th>เฉลี่ย</th><th>ต่ำสุด–สูงสุด</th></tr></thead><tbody>
+          ${x.groupRows.map(g => `<tr><td>${esc(g.group)}</td><td>${g.n}</td>${lvCells(g.c)}<td><b>${g.st ? fmtN(g.st.mean, d) : '–'}</b></td><td>${g.st ? (g.st.n > 1 ? `${fmtN(g.st.min, d)}–${fmtN(g.st.max, d)}` : fmtN(g.st.min, d)) : '–'}</td></tr>`).join('')}
+        </tbody></table>
+        ${x.watch.length ? `<div class="dt-watch"><b>จุดที่ไม่ผ่าน / ต้องเฝ้าระวัง (${x.watch.length})</b>
+          <div>${x.watch.slice(0, 40).map(w => `<a href="#" data-goto="${w.s.id}" data-mode="test" data-fl="${w.s._found?.id || w.s.floorId}" title="${esc(w.grade)}${w.s.place ? ' • ' + esc(w.s.place) : ''}" style="--c:${levelColor(w.level)}">${esc(w.code)}${w.val != null ? ` <small>${fmtN(w.val, d)}</small>` : ''}</a>`).join('')}${x.watch.length > 40 ? ` <span class="muted">และอีก ${x.watch.length - 40}</span>` : ''}</div></div>` : (x.c.ok ? '<div class="dt-allok">✓ ทุกจุดที่ประเมินได้ผ่านเกณฑ์</div>' : '')}
+        ${x.t.criteriaNote ? `<p class="db-note">เกณฑ์: ${esc(x.t.criteriaNote)}</p>` : ''}
+      </div>`; }).join('')}</div></section>`;
+  return summary + detail;
 }
 
 function gapList(title, items) {
@@ -181,7 +296,8 @@ export async function exportDashboardPng(project) {
   const holder = h('<div style="position:fixed;left:-10000px;top:0;width:1600px;background:#f4f6f8"></div>');
   const clone = src.cloneNode(true);
   clone.classList.add('dash-export');
-  $$('.team-only', clone).forEach(x => x.remove());
+  $$('.team-only, .db-ctl', clone).forEach(x => x.remove());
+  $$('.db-ctl-txt', clone).forEach(x => { x.style.display = 'inline'; });
   holder.appendChild(clone);
   document.body.appendChild(holder);
   const busy = h('<div class="toast" style="position:fixed;bottom:80px;left:50%;transform:translateX(-50%);z-index:2100">กำลังสร้างภาพ…</div>');
