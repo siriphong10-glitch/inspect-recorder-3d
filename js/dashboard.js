@@ -3,7 +3,7 @@ import { $, $$, esc, h, toast, download, loadScript, naturalCmp, safeName, thaiD
 import { polyArea3 } from './viewer3d.js';
 import { fieldByRole, severityInfo, NO_SEVERITY_COLOR, defectTitle, TYPE_LABELS } from './templates.js';
 import { presentItems, overheadView, isOverhead } from './overhead.js';
-import { allTypes, evalTest, LEVEL, levelColor, codeOf, stationLabel, bandOf, ROLES } from './tests.js';
+import { allTypes, evalTest, LEVEL, levelColor, codeOf, stationLabel, bandOf, ROLES, ELEMENTS } from './tests.js';
 
 const NAVY = '#2c5282';
 const LEVEL_ORDER = ['ok', 'warn', 'bad', 'na', 'info', 'none'];
@@ -130,10 +130,20 @@ function statsOf(vals) {
   return { n, mean, min: Math.min(...vals), max: Math.max(...vals), sd, cov: sd != null && mean ? Math.abs(sd / mean) * 100 : null };
 }
 export const GROUP_BY = { element: 'ชิ้นส่วนโครงสร้าง', role: 'ประเภทจุด', model: 'โมเดล' };
+// element group: a value picked from the element list wins; otherwise the member type from the 3D model;
+// otherwise a category recognised in the text (older points stored the member name in "element")
+function elementGroup(st) {
+  const e = (st.element || '').trim();
+  if (e && ELEMENTS.includes(e)) return e;
+  if (st.member?.kind) return st.member.kind;
+  const rules = [[/ค้ำยันแนวราบ/, 'ค้ำยันแนวราบ'], [/ค้ำยัน/, 'ค้ำยัน'], [/เสา/, 'เสา'], [/คานรอง|คานรับพื้น/, 'คานรอง'], [/บันได|ชานพัก/, 'บันได'], [/คาน/, 'คาน'], [/ท้องพื้น/, 'ท้องพื้น'], [/พื้น/, 'พื้น'], [/ผนัง/, 'ผนัง'], [/ฐานราก/, 'ฐานราก']];
+  const hit = rules.find(([re]) => re.test(e));
+  return hit ? hit[1] : (e || 'ไม่ระบุชิ้นส่วน');
+}
 export function groupKeyOf(st, by, floorName) {
   if (by === 'role') return st.role ? ROLES[st.role] || st.role : 'ไม่ระบุประเภทจุด';
   if (by === 'model') return floorName(st._found?.id || st.floorId) || 'ไม่ระบุโมเดล';
-  return st.element || st.member?.kind || 'ไม่ระบุชิ้นส่วน';
+  return elementGroup(st);
 }
 const EVAL_LEVELS = ['ok', 'warn', 'bad'];
 function countLv(items) { const c = { ok: 0, warn: 0, bad: 0, na: 0, info: 0, none: 0 }; items.forEach(x => { c[x.level] = (c[x.level] || 0) + 1; }); return c; }
@@ -143,18 +153,31 @@ export function computeTestResults(project, tests, floorName, groupBy = 'element
   const types = allTypes(project, { includeHidden: true }).map(t => {
     const sts = tests.filter(s => s.tests?.[t.id]);
     if (!sts.length) return null;
-    const m = metricOf(t);
-    const items = sts.map(s => {
-      const e = evalTest(project, s, t.id);
+    const prim = metricOf(t);
+    const evs = sts.map(s => ({ s, e: evalTest(project, s, t.id) }));
+    const usable = (l) => l !== 'na' && l !== 'none' && l != null;
+    // candidates: the primary value, then every numeric calculated output (e.g. HLD average when Fu cannot be computed)
+    const cands = [{ key: '', ...prim, pick: ({ s, e }) => (prim.get ? prim.get(e, s.tests[t.id] || {}) : num(e.value)) }];
+    evs.forEach(({ e }) => (e.out || []).forEach(o => {
+      if (typeof o.value === 'number' && isFinite(o.value) && !cands.some(c => c.key === o.key)) {
+        cands.push({ key: o.key, label: o.label, unit: o.unit || '', dec: Number.isInteger(o.value) ? 0 : 2, pick: ({ e: x }) => { const f = (x.out || []).find(q => q.key === o.key); return f && typeof f.value === 'number' ? f.value : null; } });
+      }
+    }));
+    const countOf = (c) => evs.filter(x => { if (!usable(x.e.level)) return false; const v = c.pick(x); return v != null && isFinite(v); }).length;
+    const counts = cands.map(countOf);
+    let ci = 0;
+    if (counts[0] < Math.max(1, Math.ceil(evs.filter(x => usable(x.e.level)).length / 2))) { const best = counts.indexOf(Math.max(...counts)); if (counts[best] > counts[0]) ci = best; }
+    const m = { ...cands[ci], fallback: ci > 0 ? prim.label : null };
+    const items = evs.map(({ s, e }) => {
       const level = e.level || 'none';
-      let val = m.get ? m.get(e, s.tests[t.id] || {}) : num(e.value);
-      if (level === 'na' || level === 'none') val = null;
+      let val = usable(level) ? m.pick({ s, e }) : null;
+      if (val != null && !isFinite(val)) val = null;
       return { s, code: codeOf(s, t.id), level, grade: e.grade || '', val, group: groupKeyOf(s, groupBy, floorName) };
     });
     const vals = items.map(x => x.val).filter(v => v != null && isFinite(v));
     const st = statsOf(vals);
     let meanBand = null;
-    if (st && BAND_ON_VALUE.has(t.id) || (st && (t.custom || t.evalField))) {
+    if (st && !m.fallback && (BAND_ON_VALUE.has(t.id) || t.custom || t.evalField)) {
       let bands = t.bands?.default;
       if (t.id === 'upv') {
         const grps = new Set(sts.map(s => s.tests.upv?.group || t.defaultVariant));
@@ -276,7 +299,7 @@ function testsHtml(TR, groupBy) {
         </tbody></table>
         ${x.watch.length ? `<div class="dt-watch"><b>จุดที่ไม่ผ่าน / ต้องเฝ้าระวัง (${x.watch.length})</b>
           <div>${x.watch.slice(0, 40).map(w => `<a href="#" data-goto="${w.s.id}" data-mode="test" data-fl="${w.s._found?.id || w.s.floorId}" title="${esc(w.grade)}${w.s.place ? ' • ' + esc(w.s.place) : ''}" style="--c:${levelColor(w.level)}">${esc(w.code)}${w.val != null ? ` <small>${fmtN(w.val, d)}</small>` : ''}</a>`).join('')}${x.watch.length > 40 ? ` <span class="muted">และอีก ${x.watch.length - 40}</span>` : ''}</div></div>` : (x.c.ok ? '<div class="dt-allok">✓ ทุกจุดที่ประเมินได้ผ่านเกณฑ์</div>' : '')}
-        ${x.t.criteriaNote ? `<p class="db-note">เกณฑ์: ${esc(x.t.criteriaNote)}</p>` : ''}
+        ${x.m.fallback ? `<p class="db-note">แสดง${esc(x.m.label)}แทน${esc(x.m.fallback)} เพราะจุดส่วนใหญ่ยังคำนวณ${esc(x.m.fallback)}ไม่ได้ (ข้อมูลประกอบยังไม่ครบ)</p>` : ''}${x.t.criteriaNote ? `<p class="db-note">เกณฑ์: ${esc(x.t.criteriaNote)}</p>` : ''}
       </div>`; }).join('')}</div></section>`;
   return summary + detail;
 }
