@@ -143,7 +143,9 @@ export class Viewer {
     this.request();
   }
   // text tags for surroundings (building wall, aisle, next rack…) — list: [{ modelId, text, p:[x,y,z] model frame }]
-  setLandmarks(list = []) {
+  // only the tags of the model in focus are shown (other models' tags would sit on top of it)
+  setLandmarks(list = [], focusId = null) {
+    this.lmkFocus = focusId;
     (this.lmkEls || []).forEach(e => e.remove());
     this.lmk = list.filter(l => this.models.has(l.modelId) && l.p && String(l.text || '').trim());
     this.lmkEls = this.lmk.map(l => {
@@ -336,7 +338,7 @@ export class Viewer {
       el.style.transform = `translate(${Math.max(60, Math.min(w - 60, x))}px, ${Math.max(36, y)}px)`;
     });
     (this.lmkEls || []).forEach(el => {
-      if (!this.models.get(el._l.modelId)?.outer.visible) { el.style.display = 'none'; return; }
+      if (el._l.modelId !== this.lmkFocus || !this.models.get(el._l.modelId)?.outer.visible) { el.style.display = 'none'; return; }
       el._w = this.toWorld(el._l.modelId, el._l.p); place(el);
     });
     this.pinLayer.querySelectorAll('.vx3d').forEach(place);
@@ -390,7 +392,7 @@ export class Viewer {
     return { p: arr(c.clone().add(new THREE.Vector3(...dir).normalize().multiplyScalar(fit))), t: arr(c) };
   }
   modelBox(id) { const m = this.models.get(id); const b = new THREE.Box3(); if (m) { const v = m.outer.visible; m.outer.visible = true; b.expandByObject(m.inner); m.outer.visible = v; } return b; }
-  async snapshot({ cam = null, w = 1600, h = 1000, items = null, only = null, markerScale = 1 } = {}) {
+  async snapshot({ cam = null, w = 1600, h = 1000, items = null, only = null, markerScale = 1, lmkModels = null } = {}) {
     const oldCam = this.getCam(), r = this.renderer;
     const vis = new Map(); if (only) this.models.forEach((m, id) => { vis.set(id, m.outer.visible); m.outer.visible = only.includes(id); });
     const oldNear = this.camera.near, oldFar = this.camera.far;
@@ -407,8 +409,9 @@ export class Viewer {
     k.drawImage(this.canvas, 0, 0, w, h);
     const v = new THREE.Vector3();
     // surroundings tags (drawn under the pins)
+    const lmkOf = lmkModels || only || [this.lmkFocus];
     for (const l of this.lmk || []) {
-      if (!this.models.get(l.modelId)?.outer.visible) continue;
+      if (!lmkOf.includes(l.modelId) || !this.models.get(l.modelId)?.outer.visible) continue;
       v.copy(this.toWorld(l.modelId, l.p)).project(this.camera);
       if (v.z > 1 || Math.abs(v.x) > 1.02 || Math.abs(v.y) > 1.02) continue;
       const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h, fs = Math.round(Math.min(h, w * 0.75) / 48 * markerScale);

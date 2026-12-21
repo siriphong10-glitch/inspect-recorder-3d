@@ -1391,7 +1391,7 @@ async function snapshotFn(d, { w = 1400, h = 900, all = false } = {}) {
     cam = { p: p.clone().add(dir).toArray(), t: p.toArray() };
   }
   const items = all ? S.viewer.items : d ? [viewItem(d)].map(x => ({ ...x, sel: true })) : S.viewer.items;
-  return await S.viewer.snapshot({ cam, w, h, items });
+  return await S.viewer.snapshot({ cam, w, h, items, lmkModels: d ? [d.floorId] : null });
 }
 
 // pictures for the Word/PDF report (report.js)
@@ -1421,7 +1421,7 @@ const reportSnap = {
       if (dir.y < 0.25) dir.y = 0.25;
       cam = { p: c.clone().add(dir.normalize().multiplyScalar(Math.max(vis.length === 1 ? 6 : 8, ext * 1.4))).toArray(), t: c.toArray() };
     }
-    return S.viewer.snapshot({ cam, w, h, items: vis.map(d => ({ ...viewItem(d), sel: true })) });
+    return S.viewer.snapshot({ cam, w, h, items: vis.map(d => ({ ...viewItem(d), sel: true })), lmkModels: [...new Set(vis.map(d => d.floorId))] });
   },
   // place text: member and coordinates; measure = area (m²) / length (m) from the model
   where: (d) => {
@@ -1860,7 +1860,7 @@ function applyVisibility() { S.floors.forEach(f => { if (S.viewer?.models.has(f.
 function marksShown() { return localStorage.getItem('ir3_marks') !== '0'; }
 function renderMarks() {
   if (!S?.viewer) return;
-  S.viewer.setLandmarks(marksShown() ? S.floors.filter(f => f.visible !== false).flatMap(f => (f.marks || []).map(m => ({ modelId: f.id, text: m.text, p: m.p }))) : []);
+  S.viewer.setLandmarks(marksShown() ? S.floors.flatMap(f => (f.marks || []).map(m => ({ modelId: f.id, text: m.text, p: m.p }))) : [], S.floorId);
 }
 // tags for what surrounds the model (building wall, aisle, next rack…): shown on the model and in report pictures
 function marksDialog(f) {
@@ -1909,7 +1909,10 @@ function renderModelLabels() {
   if (!S?.viewer) return;
   renderMarks();
   const show = S.floors.length > 1 && !isSolo() && localStorage.getItem('ir3_mlabels') !== '0';
-  S.viewer.setModelLabels(show ? S.floors.filter(f => f.visible !== false).map(f => ({ id: f.id, text: `${f.name} · ${curItems().filter(d => d.floorId === f.id).length} จุด`, on: f.id === S.floorId })) : [],
+  // name tags only for areas that stand apart; models placed on top of one another get none (the tags would stack)
+  const boxes = new Map(S.floors.map(f => [f.id, S.viewer.models.has(f.id) ? new THREE.Box3().expandByObject(S.viewer.models.get(f.id).outer) : null]));
+  const apart = (f) => { const b = boxes.get(f.id); if (!b || b.isEmpty()) return false; return !S.floors.some(g => g !== f && g.visible !== false && boxes.get(g.id) && !boxes.get(g.id).isEmpty() && boxes.get(g.id).intersectsBox(b)); };
+  S.viewer.setModelLabels(show ? S.floors.filter(f => f.visible !== false && apart(f)).map(f => ({ id: f.id, text: `${f.name} · ${curItems().filter(d => d.floorId === f.id).length} จุด`, on: f.id === S.floorId })) : [],
     (id) => selectFloor(id, true));
 }
 
