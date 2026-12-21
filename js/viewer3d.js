@@ -272,6 +272,25 @@ export class Viewer {
 
   // ------------------------------------------------------------ pins + areas
   // item: { id, floorId (model), shape, pts (model frame), label, color, kind:'defect'|'test', sel, faded }
+  // crack-only view: a bright core with a soft glow, no pin / number
+  neonLine(pw, color) {
+    const base = new THREE.Color(color || '#ffe600');
+    const mats = [[0.006, new THREE.MeshBasicMaterial({ color: base.clone().lerp(new THREE.Color(0xffffff), 0.4), depthWrite: false })],
+      [0.016, new THREE.MeshBasicMaterial({ color: base, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false })],
+      [0.035, new THREE.MeshBasicMaterial({ color: base, transparent: true, opacity: 0.15, blending: THREE.AdditiveBlending, depthWrite: false })]];
+    const up = new THREE.Vector3(0, 1, 0);
+    for (let i = 1; i < pw.length; i++) {
+      const A = pw[i - 1], B = pw[i], L = A.distanceTo(B); if (L < 1e-5) continue;
+      for (const [r, m] of mats) {
+        const c = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L, 8, 1, true), m);
+        c.position.copy(A).add(B).multiplyScalar(0.5); c.quaternion.setFromUnitVectors(up, B.clone().sub(A).normalize()); c.renderOrder = 4; this.areaRoot.add(c);
+        const s = new THREE.Mesh(new THREE.SphereGeometry(r, 8, 6), m); s.position.copy(B); s.renderOrder = 4; this.areaRoot.add(s);
+      }
+    }
+    // thin always-on-top line so a crack stays visible from far away
+    const ln = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pw), new THREE.LineBasicMaterial({ color: base, depthTest: false }));
+    ln.renderOrder = 5; this.areaRoot.add(ln);
+  }
   setItems(items, other = []) {
     this.items = items; this.other = other;
     // areas
@@ -280,6 +299,7 @@ export class Viewer {
       if (it.shape === 'point' || !this.models.has(it.floorId) || !this.models.get(it.floorId).outer.visible) continue;
       const pw = it.pts.map(p => this.toWorld(it.floorId, p));
       const col = new THREE.Color(it.color);
+      if (it.shape === 'line' && it.bare) { this.neonLine(pw, it.color); continue; }
       if (it.shape === 'line') {
         const lg = new THREE.BufferGeometry().setFromPoints(pw);
         const ln = new THREE.Line(lg, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: it.faded ? 0.3 : 1, depthTest: false }));
@@ -296,7 +316,7 @@ export class Viewer {
     }
     // pin elements
     const keep = new Set();
-    const all = [...other.map(x => ({ ...x, faded: true })), ...items];
+    const all = [...other.map(x => ({ ...x, faded: true })), ...items].filter(it => !it.bare);
     for (const it of all) {
       const key = (it.faded ? 'o:' : '') + it.id;
       keep.add(key);

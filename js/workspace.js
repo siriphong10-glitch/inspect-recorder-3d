@@ -925,7 +925,7 @@ function renderTools() {
     <button class="tool" id="tViews" title="มุมมองที่บันทึกไว้">${ICON.cam}<span>มุมมอง ▾</span></button>
     ${ctPlaced() ? `<button class="tool ${ctShown() ? 'on' : ''}" id="tCt" title="แสดง/ซ่อนผิวระดับและเส้นชั้นความสูง (Contour) บนโมเดล · คลิกบนผิวเพื่ออ่านค่าระดับ"><span class="ct-ic">〰</span><span>Contour</span><kbd>G</kbd></button>` : ''}
     <button class="tool ${S.lowPower ? 'on' : ''}" id="tEco" title="ลดความละเอียดการแสดงผล ให้ลื่นขึ้นบนมือถือ/เครื่องที่สเปกไม่สูง">${ICON.eco}<span>โหมดประหยัด</span></button>`;
-  const labels = `<button class="tool ${S.showLabels ? 'on' : ''}" id="tLabels" title="แสดง/ซ่อนเลขบนหมุด">${ICON.label}<span>${isTest() ? 'แสดงรหัส' : 'แสดงเลข'}</span><kbd>L</kbd></button>`;
+  const labels = `<button class="tool ${S.showLabels ? 'on' : ''}" id="tLabels" title="แสดง/ซ่อนเลขบนหมุด">${ICON.label}<span>${isTest() ? 'แสดงรหัส' : 'แสดงเลข'}</span><kbd>L</kbd></button>${isTest() ? '' : `<button class="tool ${S.crackOnly ? 'on' : ''}" id="tCrack" title="ดูเฉพาะแนวรอยร้าว (รายการแบบเส้น) — ซ่อนหมุดและตัวเลขทั้งหมด"><span class="ct-ic">⚡</span><span>เฉพาะรอยร้าว</span><kbd>Y</kbd></button>`}`;
   if (!canEdit()) {
     bar.innerHTML = `${tool('select', 'หมุน/ดู', 'V')}${labels}<span class="tsep"></span>${views}
       <span class="hint" style="margin-left:10px">โหมดดูอย่างเดียว — กด “🔒 เข้าสู่ระบบ” ด้านบนเพื่อแก้ไข</span>`;
@@ -952,6 +952,7 @@ function renderTools() {
   }
   if (!canEdit()) $('[data-tool]', bar).onclick = () => setTool('select');
   $('#tLabels').onclick = () => { S.showLabels = !S.showLabels; renderTools(); renderPins(); };
+  if ($('#tCrack')) $('#tCrack').onclick = toggleCrackOnly;
   $$('[data-view]', bar).forEach(b => b.onclick = () => S.viewer?.setView(b.dataset.view));
   $('#zFit').onclick = () => S.viewer?.setView('iso');
   $('#tCut').onclick = toggleCut;
@@ -1021,6 +1022,7 @@ function setTool(t) {
   if (S.align) endAlign();
   if (S.ctRef) endCtRefs();
   if (S.known) endKnownPlace();
+  if (t !== 'select' && S.crackOnly) S.crackOnly = false;
   if (S.markAdd) endMarkAdd();
   S.relocate = null;
   S.tool = t;
@@ -1085,10 +1087,17 @@ function viewItem(d, faded = false) {
 }
 function renderPins() {
   if (!S?.viewer || S.mode === 'overview') return;
+  if (S.crackOnly && !isTest()) { S.viewer.setItems(curItems().filter(d => d.shape === 'line').map(d => { const sf = fieldByRole(tplOf(d), 'severity'); const v = { ...viewItem(d), bare: true }; if (!(sf && d.data?.[sf.key])) v.color = '#ffe600'; return v; }), []); renderDraft(); return; }
   const list = curItems().map(d => viewItem(d));
   const other = S.showOther ? (isTest() ? S.defects : S.tests).map(d => viewItem(d, true)) : [];
   S.viewer.setItems(list, other);
   renderDraft();
+}
+function toggleCrackOnly() {
+  S.crackOnly = !S.crackOnly;
+  if (S.crackOnly && S.tool !== 'select') setTool('select');
+  renderTools(); renderPins();
+  if (S.crackOnly && !curItems().some(d => d.shape === 'line')) toast('ยังไม่มีรายการแบบเส้น (รอยร้าว) ในโครงการนี้', 'info');
 }
 function renderDraft() {
   if (!S.viewer) return;
@@ -1282,6 +1291,7 @@ function onKey(e) {
   if (k === 'f') { S.viewer?.setView('iso'); return; }
   if (['1', '2', '3', '4'].includes(k)) { S.viewer?.setView(['iso', 'top', 'front', 'side'][+k - 1]); return; }
   if (k === 'l') { S.showLabels = !S.showLabels; renderTools(); renderPins(); return; }
+  if (k === 'y' && !isTest()) { toggleCrackOnly(); return; }
   if (k === 'x') { toggleCut(); return; }
   if (k === 'g' && ctPlaced()) { toggleCt(); return; }
   if (k === '[') { toggleLeft(); return; }
