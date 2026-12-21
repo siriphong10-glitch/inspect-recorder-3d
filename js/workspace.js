@@ -363,9 +363,17 @@ function renderTabs() {
     <button class="fpick" title="เลือกโมเดล / แสดง-ซ่อน"><span class="fname">${f.visible === false ? '🚫 ' : ''}${esc(f.name)}</span><span class="cnt">${n} จุด</span><span class="fpos">${i + 1}/${S.floors.length}</span><span class="caret">▾</span></button>
     <button class="icon-btn fnext" title="โมเดลถัดไป (Page Down)" ${i === S.floors.length - 1 ? 'disabled' : ''}>▶</button>
     <button class="btn sm ghost fmenu" title="จัดการโมเดลนี้">⋮ ${canEdit() ? 'จัดการโมเดล' : 'โมเดล'}</button>
-    ${S.floors.length > 1 ? `<span class="seg area-seg" title="หลายพื้นที่ในโครงการเดียว: ดูทุกโมเดลตามตำแหน่งในอาคาร หรือดูทีละพื้นที่"><button data-solo="0" class="${isSolo() ? '' : 'on'}${unplaced().length ? ' locked' : ''}" title="${unplaced().length ? `ต้องกรอกพิกัดจุดอ้างอิงอย่างน้อย 2 จุดให้ครบทุกโมเดลก่อน (ยังขาด ${unplaced().length} โมเดล)` : 'ดูทุกโมเดลตามตำแหน่งในอาคาร'}">${unplaced().length ? '🔒 ' : ''}ทุกพื้นที่</button><button data-solo="1" class="${isSolo() ? 'on' : ''}">เฉพาะพื้นที่นี้</button></span>` : ''}
+    ${S.floors.length > 1 ? `<span class="seg area-seg" title="หลายพื้นที่ในโครงการเดียว: ดูทุกโมเดลตามตำแหน่งในอาคาร หรือดูทีละพื้นที่"><button data-solo="0" class="${isSolo() ? '' : 'on'}${unplaced().length === S.floors.length ? ' locked' : ''}" title="${unplaced().length === S.floors.length ? 'ยังไม่มีโมเดลที่กรอกพิกัดจุดอ้างอิง 2 จุด' : unplaced().length ? `แสดง ${S.floors.length - unplaced().length} จาก ${S.floors.length} โมเดล (เฉพาะที่กรอกพิกัดจุดอ้างอิงแล้ว)` : 'ดูทุกโมเดลตามตำแหน่งในอาคาร'}">${unplaced().length === S.floors.length ? '🔒 ' : ''}ทุกพื้นที่${unplaced().length && unplaced().length < S.floors.length ? ` (${S.floors.length - unplaced().length}/${S.floors.length})` : ''}</button><button data-solo="1" class="${isSolo() ? 'on' : ''}">เฉพาะพื้นที่นี้</button></span>${unplaced().length && unplaced().length < S.floors.length ? `<button class="btn sm ghost" data-unpl title="โมเดลที่ยังไม่กรอกพิกัดจุดอ้างอิง จะไม่แสดงใน “ทุกพื้นที่”">ยังไม่กำหนดพิกัด ${unplaced().length} โมเดล</button>` : ''}` : ''}
   </div>`);
-  $$('[data-solo]', el).forEach(b => b.onclick = () => { if (b.dataset.solo === '0' && unplaced().length) { needPlaceDialog(); return; } setSolo(b.dataset.solo === '1'); });
+  $$('[data-solo]', el).forEach(b => b.onclick = () => {
+    if (b.dataset.solo === '0') {
+      const ok = S.floors.filter(x => placedOk(x));
+      if (!ok.length) { needPlaceDialog(); return; }
+      if (!placedOk(curFloor())) { S.floorId = ok[0].id; toast(`“${f.name}” ยังไม่ได้กำหนดพิกัดจุดอ้างอิง จึงไม่แสดงในมุมมองทุกพื้นที่ — เลือก “${ok[0].name}” แทน`, 'info', 6000); }
+    }
+    setSolo(b.dataset.solo === '1');
+  });
+  $('[data-unpl]', el)?.addEventListener('click', needPlaceDialog);
   $('.fprev', el).onclick = () => stepFloor(-1);
   $('.fnext', el).onclick = () => stepFloor(1);
   $('.fpick', el).onclick = (e) => floorPicker(e.currentTarget);
@@ -434,12 +442,17 @@ function toggleVisible(f) {
   const m = S.viewer?.models.get(f.id); if (m) S.viewer.updateModel(viewRec(f));
   renderTabs(); renderPins(); updateCutRange();
 }
-const viewRec = (f) => ({ ...f, unitScale: UNITS[f.unit || 'm']?.[1] || 1, visible: S?.floors?.length > 1 && localStorage.getItem('ir3_solo_' + S.project.id) === '1' ? f.id === S.floorId : f.visible !== false });
+// one area: only the current model · all areas: only models tied to the project frame (2 reference points)
+const viewRec = (f) => ({ ...f, unitScale: UNITS[f.unit || 'm']?.[1] || 1, visible: S?.floors?.length > 1 ? (isSolo() ? f.id === S.floorId : f.visible !== false && placedOk(f)) : f.visible !== false });
 
 function selectFloor(id, fit = false) {
   const was = S.floorId;
   S.floorId = id;
-  if (isSolo() && was !== id) { applyVisibility(); updateCutRange(); fit = true; }
+  if (S.floors.length > 1 && was !== id) {
+    const wasSolo = localStorage.getItem(soloKey()) === '1' || !placedOk(S.floors.find(x => x.id === was));
+    applyVisibility(); updateCutRange();
+    if (isSolo() || wasSolo) fit = true;
+  }
   S.draft = null; S.viewer?.setDraft([]);
   if (S.selectedId && selected()?.floorId !== id) S.selectedId = null;
   renderTabs(); renderList(); renderPins(); renderRight();
@@ -1859,14 +1872,15 @@ function placedOk(f, seen = new Set()) {
   return false;
 }
 const unplaced = () => S.floors.filter(f => !placedOk(f));
-const isSolo = () => S.floors.length > 1 && (localStorage.getItem(soloKey()) === '1' || unplaced().length > 0);
+// a model without reference coordinates is always seen on its own
+const isSolo = () => S.floors.length > 1 && (localStorage.getItem(soloKey()) === '1' || !placedOk(curFloor()));
 function needPlaceDialog() {
   const miss = unplaced();
-  const body = h(`<div><p style="margin:0 0 8px">มุมมอง “ทุกพื้นที่” ใช้ได้เมื่อทุกโมเดลกรอกพิกัดจริง (หรือพิกัดคร่าว ๆ) ของจุดอ้างอิงบนโมเดลไว้อย่างน้อย 2 จุด เพื่อให้แต่ละโมเดลอยู่ถูกตำแหน่งและทิศทางเมื่อนำมาแสดงรวมกัน</p>
+  const body = h(`<div><p style="margin:0 0 8px">มุมมอง “ทุกพื้นที่” แสดงเฉพาะโมเดลที่กรอกพิกัดจริง (หรือพิกัดคร่าว ๆ) ของจุดอ้างอิงบนโมเดลไว้อย่างน้อย 2 จุด เพื่อให้แต่ละโมเดลอยู่ถูกตำแหน่งและทิศทางเมื่อนำมาแสดงรวมกัน — โมเดลที่ยังไม่กรอกจะไม่แสดงในมุมมองนี้ แต่ยังเปิดดูทีละโมเดลได้ตามปกติ</p>
     <p class="muted" style="margin:0 0 6px">ยังไม่ได้กรอก ${miss.length} จาก ${S.floors.length} โมเดล:</p>
     <div class="lmk-list">${miss.map(f => `<div class="lmk-row"><b style="flex:1">${esc(f.name)}</b>${canEdit() ? `<button class="btn sm primary" data-pf="${f.id}">กรอกพิกัดจุดอ้างอิง</button>` : ''}</div>`).join('')}</div>
     <p class="hint" style="margin:8px 0 0">จุดอ้างอิงใช้จุดไหนก็ได้ที่รู้พิกัด เช่น มุมเสา จุดตัดเส้นกริด มุมผนังอาคาร · ถ้าโมเดลซ้อนกับโมเดลที่กรอกพิกัดแล้ว ใช้ “⋮ จัดการโมเดล → จัดตำแหน่งให้ตรงกับโมเดลอื่น” แทนได้</p>${canEdit() ? '' : '<p class="hint">ต้องเข้าสู่ระบบด้วยรหัสแก้ไขจึงจะกรอกได้</p>'}</div>`);
-  const m = modal({ title: 'ยังแสดงทุกพื้นที่ไม่ได้', body, actions: [{ label: 'ปิด' }] });
+  const m = modal({ title: S.floors.length - miss.length ? 'โมเดลที่ยังไม่แสดงในทุกพื้นที่' : 'ยังแสดงทุกพื้นที่ไม่ได้', body, actions: [{ label: 'ปิด' }] });
   $$('[data-pf]', body).forEach(b => b.onclick = () => { m.close(); startKnownPlace(S.floors.find(f => f.id === b.dataset.pf)); });
 }
 function setSolo(on) {
