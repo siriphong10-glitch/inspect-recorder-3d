@@ -238,6 +238,8 @@ function renderShell() {
       { label: '✎ แก้ไขข้อมูลโครงการ', fn: () => projectDialog(P(), () => { renderTitle(); refreshAll(); }) },
       { label: '#  เรียงเลขลำดับใหม่ทั้งโครงการ (1…n)', fn: renumber },
       { label: '🔑 จัดการรหัสผ่าน', fn: () => keysDialog() },
+      { label: '⤒ นำเข้ารายการเข้าโครงการนี้ (ไฟล์ .json)', fn: importItems },
+      ...importBatches().map(b => ({ label: `↶ ลบชุดที่นำเข้า “${b.name}” (${b.n} รายการ)`, fn: () => removeBatch(b) })),
       '-'] : []),
     { label: `👤 ชื่อผู้บันทึก: ${localStorage.getItem('ir3_user') || '(ยังไม่ได้ตั้ง)'}`, fn: async () => { const n = await promptBox('ชื่อผู้บันทึก', localStorage.getItem('ir3_user') || '', { label: 'ใช้แสดงในหน้าภาพรวมว่าใครบันทึกจุดไหน' }); if (n) { localStorage.setItem('ir3_user', n); toast('บันทึกชื่อแล้ว', 'ok'); } } },
     { label: '📐 เตรียมข้อมูลกล้องไว้ใช้หน้างาน (ใช้ได้แม้ไม่มีสัญญาณ)', fn: async () => { toast('กำลังดึงโปรแกรมและข้อมูลกล้อง…'); try { const m = await import('./tscm.js'); await m.prepare(P()); } catch (e) { toast('เตรียมไม่สำเร็จ: ' + e.message, 'error', 5000); } } },
@@ -256,6 +258,45 @@ function renderShell() {
   setupCanvas();
   document.removeEventListener('keydown', onKey);
   document.addEventListener('keydown', onKey);
+}
+
+// ---- items prepared outside the app (e.g. crack lines from Total Station readings) added to this project
+// file: { format:'ir3-items', batch:'name', items:[{ floor:'<model id or name>', shape:'point'|'line'|'area', pts:[[x,y,z]…] (model frame, m), type, data, member, no? }] }
+async function importItems() {
+  const [file] = await pickFiles({ accept: '.json' }); if (!file) return;
+  let j; try { j = JSON.parse(await file.text()); } catch { toast('อ่านไฟล์ไม่ได้', 'error'); return; }
+  if (j?.format !== 'ir3-items' || !Array.isArray(j.items)) { toast('ไฟล์นี้ไม่ใช่ไฟล์รายการของ Inspect Recorder 3D', 'error', 5000); return; }
+  const floorOf = (k) => S.floors.find(f => f.id === k) || S.floors.find(f => f.name === k) || (S.floors.length === 1 ? S.floors[0] : null);
+  const ok = j.items.filter(it => floorOf(it.floor) && Array.isArray(it.pts) && it.pts.length);
+  if (!ok.length) { toast('ไม่พบโมเดลที่ตรงกับรายการในไฟล์', 'error', 5000); return; }
+  const name = j.batch || file.name.replace(/\.json$/i, '');
+  if (!(await confirmBox(`นำเข้า ${ok.length} รายการ “${name}” เข้าโครงการนี้?${ok.length < j.items.length ? `\n(ข้าม ${j.items.length - ok.length} รายการที่ไม่พบโมเดล)` : ''}\nลบทั้งชุดได้ภายหลังที่เมนู ⋯ → ลบชุดที่นำเข้า`))) return;
+  const p = P(), createdBy = await whoAmI(), batch = { id: uid(), name, at: Date.now() };
+  for (const it of ok) {
+    const d = { id: uid(), projectId: p.id, floorId: floorOf(it.floor).id, no: it.no && !S.defects.some(x => x.no === String(it.no)) ? String(it.no) : suggestNo(p, S.defects),
+      shape: it.shape || (it.pts.length > 1 ? 'line' : 'point'), pts: it.pts.map(q => q.map(Number)), type: it.type || p.defaultType || 'structural',
+      data: it.data || {}, photoIds: [], createdAt: Date.now(), createdBy, batch };
+    if (it.member) d.member = it.member;
+    autoSize(d);
+    await db.put('defects', d); S.defects.push(d);
+  }
+  await touch(p);
+  renderTabs(); renderList(); renderPins(); renderRight();
+  toast(`นำเข้า ${ok.length} รายการแล้ว`, 'ok', 5000);
+}
+function importBatches() {
+  const m = new Map();
+  for (const d of S?.defects || []) if (d.batch?.id) { const b = m.get(d.batch.id) || { ...d.batch, n: 0 }; b.n++; m.set(d.batch.id, b); }
+  return [...m.values()];
+}
+async function removeBatch(b) {
+  const list = S.defects.filter(d => d.batch?.id === b.id);
+  if (!(await confirmBox(`ลบ ${list.length} รายการในชุด “${b.name}” ออกจากโครงการ? (รูปที่แนบในรายการเหล่านี้จะถูกลบด้วย)`))) return;
+  for (const d of list) { for (const ph of d.photoIds || []) { forgetUrl(ph); await db.delBlob(ph); } await db.del('defects', d.id); }
+  S.defects = S.defects.filter(d => d.batch?.id !== b.id);
+  if (S.selectedId && !S.defects.some(d => d.id === S.selectedId)) S.selectedId = null;
+  await touch(P()); renderTabs(); renderList(); renderPins(); renderRight();
+  toast(`ลบชุด “${b.name}” แล้ว`, 'ok');
 }
 
 async function setMode(m) {
