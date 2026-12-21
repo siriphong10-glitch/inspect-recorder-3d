@@ -143,6 +143,12 @@ export function anchorsOf(sol) {
 const ang = (x, z) => Math.atan2(-z, x);
 // pairs: [{ p (instrument xyz), q (model xyz) }] ×2, normal: model normal of the wall face (fallback for a vertical pair)
 export function solvePlace(pairs, solN, normalQ) {
+  if (pairs.length === 1) { // one known point + the direction the surveyed face looks
+    if (!normalQ) return { err: 'มีจุดเดียว — ต้องเลือกทิศที่ผิวหันไป หรือคลิกบนผิวตรงจุดนั้น' };
+    const P0 = yUp(pairs[0].p), nP = yUp(solN), th = ang(normalQ[0], normalQ[2]) - ang(nP[0], nP[2]);
+    const v = new THREE.Vector3(...P0).applyAxisAngle(new THREE.Vector3(0, 1, 0), th);
+    return { th, t: [pairs[0].q[0] - v.x, pairs[0].q[1] - v.y, pairs[0].q[2] - v.z], how: 'จุดเดียว + แนวผนัง', dl: 0 };
+  }
   const P = pairs.map(x => yUp(x.p)), Q = pairs.map(x => x.q);
   const vP = sub(P[1], P[0]), vQ = sub(Q[1], Q[0]);
   const hP = Math.hypot(vP[0], vP[2]), hQ = Math.hypot(vQ[0], vQ[2]);

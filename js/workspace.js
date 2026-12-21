@@ -1915,10 +1915,12 @@ function startTscPlace(sid) {
   $('#canvas').appendChild(bar); K.bar = bar;
   const anchor = (k) => anchors.find(a => a.key === k);
   const solve = () => {
-    const s = K.slots; if (!(s[0].q && s[1].q)) return null;
-    const r = TSC.solvePlace([{ p: anchor(s[0].key).p, q: s[0].q }, { p: anchor(s[1].key).p, q: s[1].q }], sol.n, K.nOverride || K.nq);
+    const s = K.slots; if (!s[0].q) return null;
+    const pr = s.filter(x => x.q).map(x => ({ p: anchor(x.key).p, q: x.q }));
+    if (pr.length === 1 && !(K.nOverride || K.nq)) return null;
+    const r = TSC.solvePlace(pr, sol.n, K.nOverride || K.nq);
     if (r.err) return r;
-    return { ...r, floorId: K.floorId, keys: s.map(x => x.key), q: s.map(x => x.q), nq: K.nOverride || K.nq, at: Date.now() };
+    return { ...r, floorId: K.floorId, keys: s.map(x => x.key), q: s.map(x => x.q || null), nq: K.nOverride || K.nq, at: Date.now() };
   };
   const fillXYZ = () => $$('[data-tq]', bar).forEach(el => { const q = K.slots[+el.dataset.tq].q; const v = q ? q['xyz'.indexOf(el.dataset.ax)] : ''; if (document.activeElement !== el) el.value = v === '' ? '' : (+v).toFixed(3); });
   const draw = () => {
@@ -1927,7 +1929,7 @@ function startTscPlace(sid) {
     const r = solve(), msg = $('#tscMsg', bar);
     K.preview = r && !r.err ? r : null;
     msg.className = 'kc-msg' + (r?.err || r?.dl > 0.02 ? ' bad' : '');
-    msg.textContent = !r ? 'ยังเลือกตำแหน่งไม่ครบ 2 จุด' : r.err ? r.err : `วางด้วย${r.how} · ระยะ A–B ในค่ากล้องกับบนโมเดลต่างกัน ${(r.dl * 1000).toFixed(0)} มม.${r.dl > 0.02 ? ' — ตรวจว่าเลือกจุดตรงกันหรือไม่' : ''}`;
+    msg.textContent = !r ? 'ใส่ตำแหน่งจุด A (และ B ถ้ามี) — ถ้ามีจุดเดียวต้องเลือกทิศที่ผิวหันไป' : r.err ? r.err : `วางด้วย${r.how}${K.slots[1].q ? ` · ระยะ A–B ในค่ากล้องกับบนโมเดลต่างกัน ${(r.dl * 1000).toFixed(0)} มม.${r.dl > 0.02 ? ' — ตรวจว่าเลือกจุดตรงกันหรือไม่' : ''}` : ' (จุด B ไม่บังคับ)'}`;
     renderContour3d();
   };
   $$('[data-ts]', bar).forEach(s => s.onchange = () => { const i = +s.dataset.ts; K.slots[i] = { key: s.value }; K.active = i; draw(); });
@@ -1956,7 +1958,7 @@ function startTscPlace(sid) {
   };
   $('#tscNo', bar).onclick = endTscPlace;
   $('#tscOk', bar).onclick = async () => {
-    const r = solve(); if (!r || r.err) { toast(r?.err || 'เลือกตำแหน่งให้ครบ 2 จุดก่อน', 'error'); return; }
+    const r = solve(); if (!r || r.err) { toast(r?.err || 'ใส่ตำแหน่งจุด A ก่อน (จุดเดียวต้องเลือกทิศที่ผิวหันไป)', 'error'); return; }
     await tscSave({ place: { ...(P().tsc.place || {}), [sid]: r } });
     endTscPlace(); renderContour3d();
     toast(`วาง “${surf.name}” แล้ว — กด ⋯ → รอยร้าวจากระบบบันทึกพิกัด เพื่อวางพื้นผิวถัดไปหรือสร้างเส้นรอยร้าว`, 'ok', 6000);
