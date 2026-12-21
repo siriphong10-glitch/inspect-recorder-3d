@@ -1907,18 +1907,22 @@ function startTscPlace(sid) {
   const bar = h(`<div class="kc-bar" id="tscBar"><b>วาง “${esc(surf.name)}” บนโมเดล</b>
     <div class="hint" style="margin:4px 0">เลือกจุดจากค่ากล้อง 2 จุด แล้วคลิกตำแหน่งเดียวกันบนโมเดล (คลิกบนผิวผนัง/พื้นตรงจุดนั้น)</div>
     ${links.length ? `<div class="tsc-link">พบจุดเชื่อม: <b>${esc(links[0].labels[0])}/${esc(links[0].labels[1])}</b> = ${esc(links[0].labels[2])}/${esc(links[0].labels[3])} ของ “${esc(links[0].name)}” (ต่าง ${(links[0].err * 1000).toFixed(1)} มม.) <button class="btn sm primary" id="tscUseLink">ใช้จุดเชื่อมนี้</button></div>` : ''}
-    ${[0, 1].map(i => `<div class="kc-row" data-slot="${i}"><b>${i ? 'B' : 'A'}</b><select class="inp" data-ts="${i}">${opts(K.slots[i].key)}</select><button class="btn sm" data-tp="${i}"></button></div>`).join('')}
+    ${[0, 1].map(i => `<div class="kc-row" data-slot="${i}"><b>${i ? 'B' : 'A'}</b><select class="inp" data-ts="${i}">${opts(K.slots[i].key)}</select><button class="btn sm" data-tp="${i}"></button></div>
+      <div class="kc-row tsc-xyz"><span class="muted">พิกัดบนโมเดล ${i ? 'B' : 'A'} (ม.)</span>${['x', 'y', 'z'].map(a => `<input class="inp" data-tq="${i}" data-ax="${a}" inputmode="decimal" placeholder="${a}">`).join('')}</div>`).join('')}
+    <div class="kc-row tsc-xyz"><span class="muted">ผิวที่ยิงหันไปทาง</span><select class="inp" id="tscNrm"><option value="">อัตโนมัติ (จากผิวที่คลิก)</option><option value="1,0,0">+X</option><option value="-1,0,0">−X</option><option value="0,0,1">+Z</option><option value="0,0,-1">−Z</option><option value="0,1,0">+Y (พื้น)</option><option value="0,-1,0">−Y (ท้องพื้น)</option></select><span class="muted">ใช้เมื่อ 2 จุดอยู่แนวดิ่งเดียวกัน</span></div>
     <div class="kc-msg" id="tscMsg"></div>
     <div class="ct3-row" style="margin-top:6px"><button class="btn sm primary" id="tscOk">บันทึกตำแหน่ง</button><button class="btn sm" id="tscNo">ยกเลิก</button></div></div>`);
   $('#canvas').appendChild(bar); K.bar = bar;
   const anchor = (k) => anchors.find(a => a.key === k);
   const solve = () => {
     const s = K.slots; if (!(s[0].q && s[1].q)) return null;
-    const r = TSC.solvePlace([{ p: anchor(s[0].key).p, q: s[0].q }, { p: anchor(s[1].key).p, q: s[1].q }], sol.n, K.nq);
+    const r = TSC.solvePlace([{ p: anchor(s[0].key).p, q: s[0].q }, { p: anchor(s[1].key).p, q: s[1].q }], sol.n, K.nOverride || K.nq);
     if (r.err) return r;
-    return { ...r, floorId: K.floorId, keys: s.map(x => x.key), q: s.map(x => x.q), nq: K.nq, at: Date.now() };
+    return { ...r, floorId: K.floorId, keys: s.map(x => x.key), q: s.map(x => x.q), nq: K.nOverride || K.nq, at: Date.now() };
   };
+  const fillXYZ = () => $$('[data-tq]', bar).forEach(el => { const q = K.slots[+el.dataset.tq].q; const v = q ? q['xyz'.indexOf(el.dataset.ax)] : ''; if (document.activeElement !== el) el.value = v === '' ? '' : (+v).toFixed(3); });
   const draw = () => {
+    fillXYZ();
     $$('[data-tp]', bar).forEach(b => { const i = +b.dataset.tp, sl = K.slots[i]; b.textContent = sl.q ? (sl.from ? `✓ ${sl.from}` : '✓ คลิกแล้ว (คลิกใหม่เพื่อแก้)') : (K.active === i ? '👆 คลิกบนโมเดล…' : 'คลิกตำแหน่งบนโมเดล'); b.classList.toggle('primary', K.active === i && !sl.q); });
     const r = solve(), msg = $('#tscMsg', bar);
     K.preview = r && !r.err ? r : null;
@@ -1928,6 +1932,11 @@ function startTscPlace(sid) {
   };
   $$('[data-ts]', bar).forEach(s => s.onchange = () => { const i = +s.dataset.ts; K.slots[i] = { key: s.value }; K.active = i; draw(); });
   $$('[data-tp]', bar).forEach(b => b.onclick = () => { K.active = +b.dataset.tp; draw(); });
+  $$('[data-tq]', bar).forEach(el => el.oninput = () => {
+    const i = +el.dataset.tq, v = ['x', 'y', 'z'].map(a => parseFloat($(`[data-tq="${i}"][data-ax="${a}"]`, bar).value));
+    if (v.every(isFinite)) { K.slots[i] = { key: K.slots[i].key, q: v, typed: true }; if (!K.floorId) K.floorId = S.floorId; draw(); }
+  });
+  $('#tscNrm', bar).onchange = (e) => { K.nOverride = e.target.value ? e.target.value.split(',').map(Number) : null; draw(); };
   const ul = $('#tscUseLink', bar);
   if (ul) ul.onclick = () => {
     const L = links[0], o = others.find(x => x.sid === L.sid), f = TSC.mapper(o.pl);

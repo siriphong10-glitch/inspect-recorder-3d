@@ -724,3 +724,7 @@ body:has(.ws) { overflow: hidden; }
 .tsc-link { background: #ecfdf3; border: 1px solid #abefc6; border-radius: 8px; padding: 6px 8px; margin: 4px 0 6px; font-size: 12.5px; }
 #tscBar .kc-row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
 #tscBar .kc-row select { flex: 1; min-width: 0; }
+
+#tscBar .tsc-xyz { font-size: 12px; }
+#tscBar .tsc-xyz input { width: 74px; flex: 0 0 74px; }
+#tscBar .tsc-xyz select { flex: 0 1 auto; }
