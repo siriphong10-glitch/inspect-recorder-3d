@@ -710,3 +710,5 @@ body:has(.ws) { overflow: hidden; }
 .lmk-row { display: flex; gap: 6px; align-items: center; }
 .lmk-row input { flex: 1; }
 .lmk-row .muted { font-size: 11.5px; min-width: 130px; }
+
+.area-seg button.locked { color: var(--muted, #64748b); }

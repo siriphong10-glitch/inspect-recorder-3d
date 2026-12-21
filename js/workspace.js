@@ -363,9 +363,9 @@ function renderTabs() {
     <button class="fpick" title="เลือกโมเดล / แสดง-ซ่อน"><span class="fname">${f.visible === false ? '🚫 ' : ''}${esc(f.name)}</span><span class="cnt">${n} จุด</span><span class="fpos">${i + 1}/${S.floors.length}</span><span class="caret">▾</span></button>
     <button class="icon-btn fnext" title="โมเดลถัดไป (Page Down)" ${i === S.floors.length - 1 ? 'disabled' : ''}>▶</button>
     <button class="btn sm ghost fmenu" title="จัดการโมเดลนี้">⋮ ${canEdit() ? 'จัดการโมเดล' : 'โมเดล'}</button>
-    ${S.floors.length > 1 ? `<span class="seg area-seg" title="หลายพื้นที่ในโครงการเดียว: ดูทุกโมเดลตามตำแหน่งในอาคาร หรือดูทีละพื้นที่"><button data-solo="0" class="${isSolo() ? '' : 'on'}">ทุกพื้นที่</button><button data-solo="1" class="${isSolo() ? 'on' : ''}">เฉพาะพื้นที่นี้</button></span>` : ''}
+    ${S.floors.length > 1 ? `<span class="seg area-seg" title="หลายพื้นที่ในโครงการเดียว: ดูทุกโมเดลตามตำแหน่งในอาคาร หรือดูทีละพื้นที่"><button data-solo="0" class="${isSolo() ? '' : 'on'}${unplaced().length ? ' locked' : ''}" title="${unplaced().length ? `ต้องกรอกพิกัดจุดอ้างอิงอย่างน้อย 2 จุดให้ครบทุกโมเดลก่อน (ยังขาด ${unplaced().length} โมเดล)` : 'ดูทุกโมเดลตามตำแหน่งในอาคาร'}">${unplaced().length ? '🔒 ' : ''}ทุกพื้นที่</button><button data-solo="1" class="${isSolo() ? 'on' : ''}">เฉพาะพื้นที่นี้</button></span>` : ''}
   </div>`);
-  $$('[data-solo]', el).forEach(b => b.onclick = () => setSolo(b.dataset.solo === '1'));
+  $$('[data-solo]', el).forEach(b => b.onclick = () => { if (b.dataset.solo === '0' && unplaced().length) { needPlaceDialog(); return; } setSolo(b.dataset.solo === '1'); });
   $('.fprev', el).onclick = () => stepFloor(-1);
   $('.fnext', el).onclick = () => stepFloor(1);
   $('.fpick', el).onclick = (e) => floorPicker(e.currentTarget);
@@ -756,9 +756,11 @@ async function alignClick(hit) {
   const tf = f.tf || { x: 0, y: 0, z: 0, rot: 0, s: 1 };
   const p = new THREE.Vector3(tf.x, tf.y, tf.z).sub(a).multiplyScalar(k).applyAxisAngle(new THREE.Vector3(0, 1, 0), theta).add(a2);
   f.tf = { x: +p.x.toFixed(4), y: +p.y.toFixed(4), z: +p.z.toFixed(4), rot: +((tf.rot || 0) + theta * 180 / Math.PI).toFixed(4), s: +((tf.s || 1) * k).toFixed(6) };
+  const to = A.pts[1].modelId; if (to && to !== f.id) f.ref = { kind: 'align', to, at: Date.now() };
   endAlign();
   await saveModel(f);
   S.viewer.updateModel(viewRec(f));
+  applyVisibility(); renderTabs();
   updateCutRange(); renderPins();
   toast(`จัดตำแหน่งแล้ว — หมุน ${(theta * 180 / Math.PI).toFixed(2)}°${k !== 1 ? `, ปรับขนาด ×${k.toFixed(4)}` : ''} (แก้ตัวเลขได้ที่ “หน่วย / แกนตั้ง / ตำแหน่ง”)`, 'ok', 6000);
 }
@@ -1848,7 +1850,25 @@ function ctLevelText(hit) {
 // "ทุกพื้นที่" shows every model where it sits in the building (name tag above each); "เฉพาะพื้นที่นี้" shows only the
 // current model. Models that do not overlap are placed with known coordinates (a grid crossing, a floor level).
 const soloKey = () => 'ir3_solo_' + P().id;
-const isSolo = () => S.floors.length > 1 && localStorage.getItem(soloKey()) === '1';
+// "all areas" needs every model tied to the project frame: two reference points with known coordinates,
+// or matched to another model that is itself tied (2 point pairs)
+function placedOk(f, seen = new Set()) {
+  const r = f?.ref; if (!r || seen.has(f.id)) return false;
+  if (r.kind === 'known') return (r.pts || []).length >= 2;
+  if (r.kind === 'align') { seen.add(f.id); return placedOk(S.floors.find(g => g.id === r.to), seen); }
+  return false;
+}
+const unplaced = () => S.floors.filter(f => !placedOk(f));
+const isSolo = () => S.floors.length > 1 && (localStorage.getItem(soloKey()) === '1' || unplaced().length > 0);
+function needPlaceDialog() {
+  const miss = unplaced();
+  const body = h(`<div><p style="margin:0 0 8px">มุมมอง “ทุกพื้นที่” ใช้ได้เมื่อทุกโมเดลกรอกพิกัดจริง (หรือพิกัดคร่าว ๆ) ของจุดอ้างอิงบนโมเดลไว้อย่างน้อย 2 จุด เพื่อให้แต่ละโมเดลอยู่ถูกตำแหน่งและทิศทางเมื่อนำมาแสดงรวมกัน</p>
+    <p class="muted" style="margin:0 0 6px">ยังไม่ได้กรอก ${miss.length} จาก ${S.floors.length} โมเดล:</p>
+    <div class="lmk-list">${miss.map(f => `<div class="lmk-row"><b style="flex:1">${esc(f.name)}</b>${canEdit() ? `<button class="btn sm primary" data-pf="${f.id}">กรอกพิกัดจุดอ้างอิง</button>` : ''}</div>`).join('')}</div>
+    <p class="hint" style="margin:8px 0 0">จุดอ้างอิงใช้จุดไหนก็ได้ที่รู้พิกัด เช่น มุมเสา จุดตัดเส้นกริด มุมผนังอาคาร · ถ้าโมเดลซ้อนกับโมเดลที่กรอกพิกัดแล้ว ใช้ “⋮ จัดการโมเดล → จัดตำแหน่งให้ตรงกับโมเดลอื่น” แทนได้</p>${canEdit() ? '' : '<p class="hint">ต้องเข้าสู่ระบบด้วยรหัสแก้ไขจึงจะกรอกได้</p>'}</div>`);
+  const m = modal({ title: 'ยังแสดงทุกพื้นที่ไม่ได้', body, actions: [{ label: 'ปิด' }] });
+  $$('[data-pf]', body).forEach(b => b.onclick = () => { m.close(); startKnownPlace(S.floors.find(f => f.id === b.dataset.pf)); });
+}
 function setSolo(on) {
   try { localStorage.setItem(soloKey(), on ? '1' : '0'); } catch { /* */ }
   applyVisibility();
@@ -1922,10 +1942,10 @@ function startKnownPlace(f) {
   setTool('select'); endKnownPlace();
   if (isSolo() || f.id !== S.floorId) { if (f.id !== S.floorId) selectFloor(f.id); }
   const bar = h(`<div class="kc-bar kc-dlg" id="kcBar"><b>วางตำแหน่ง “${esc(f.name)}” ด้วยพิกัดที่ทราบ</b>
-    <div class="muted" style="font-size:12px;margin:2px 0 6px">คลิกจุดบนโมเดลที่รู้พิกัดจริง (จุดตัดเส้นกริด มุมเสา ผิวพื้นที่รู้ระดับ) แล้วแก้ช่องเป็นพิกัดจริง · ช่องที่ไม่เปลี่ยนให้คงค่าเดิม</div>
+    <div class="muted" style="font-size:12px;margin:2px 0 6px">คลิกจุดอ้างอิงบนโมเดล 2 จุดที่รู้พิกัด (จุดตัดเส้นกริด มุมเสา มุมผนังอาคาร — พิกัดคร่าว ๆ ก็ได้) แล้วแก้ช่องเป็นพิกัดของจุดนั้น · ช่องที่ไม่เปลี่ยนให้คงค่าเดิม</div>
     <div class="kc-pts">${[0, 1].map(i => `<div class="kc-pt" data-k="${i}"><div class="kc-row"><b class="kc-lb">${i ? 'B' : 'A'}</b><button type="button" class="btn sm" data-kpick="${i}">คลิกบนโมเดล</button>
       <label>E<input class="inp" data-ke="${i}" inputmode="decimal" disabled></label><label>N<input class="inp" data-kn="${i}" inputmode="decimal" disabled></label><label>EL<input class="inp" data-kz="${i}" inputmode="decimal" disabled></label></div>
-      <div class="muted kc-cur" data-kcur="${i}">${i ? 'จุด B ไม่บังคับ — ใช้เมื่อต้องหมุนให้ตรงทิศ' : ''}</div></div>`).join('')}</div>
+      <div class="muted kc-cur" data-kcur="${i}">${i ? 'จุด B — ใช้หาทิศของโมเดล ควรห่างจากจุด A มาก ๆ' : ''}</div></div>`).join('')}</div>
     <div class="kc-msg" id="kcMsg"></div>
     <div class="ct3-row end"><button class="btn sm ghost" id="kcReset" title="ล้างการเลื่อน/หมุนทั้งหมดของโมเดลนี้">คืนค่าตำแหน่งเดิมของไฟล์</button><span class="spacer"></span><button class="btn sm" id="kcNo">ยกเลิก</button><button class="btn sm primary" id="kcOk">ใช้ตำแหน่งนี้</button></div></div>`);
   $('#canvas').appendChild(bar);
@@ -1937,7 +1957,7 @@ function startKnownPlace(f) {
       const p = K.pts[i];
       $(`[data-kpick="${i}"]`, bar).textContent = p ? '✓ คลิกใหม่' : 'คลิกบนโมเดล';
       $(`[data-kpick="${i}"]`, bar).classList.toggle('primary', i === K.active);
-      $(`[data-kcur="${i}"]`, bar).textContent = p ? `จุดที่คลิก ตอนนี้อยู่ที่ ${fmtC(p.cur)} — แก้เป็นพิกัดจริงของจุดนี้` : i ? 'จุด B ไม่บังคับ — ใช้เมื่อต้องหมุนให้ตรงทิศ' : '';
+      $(`[data-kcur="${i}"]`, bar).textContent = p ? `จุดที่คลิก ตอนนี้อยู่ที่ ${fmtC(p.cur)} — แก้เป็นพิกัดจริงของจุดนี้` : i ? 'จุด B — ใช้หาทิศของโมเดล ควรห่างจากจุด A มาก ๆ' : '';
       ['e', 'n', 'z'].forEach(k => { $(`[data-k${k}="${i}"]`, bar).disabled = !p; });
     });
     S.viewer.setDraft(K.pts.filter(Boolean).map(p => p.world), { color: '#1f3a5f' });
@@ -1985,12 +2005,15 @@ function startKnownPlace(f) {
   $('#kcNo', bar).onclick = () => endKnownPlace();
   $('#kcReset', bar).onclick = async () => {
     if (!(await confirmBox(`คืนตำแหน่ง “${f.name}” เป็นตำแหน่งเดิมของไฟล์ (ล้างการเลื่อน/หมุนทั้งหมด)? หมุดบนโมเดลนี้จะเลื่อนตามไปด้วย`))) return;
-    f.tf = { x: 0, y: 0, z: 0, rot: 0, s: f.tf?.s || 1 }; await saveModel(f); S.viewer.updateModel(viewRec(f)); endKnownPlace(); afterPlace(f);
+    f.tf = { x: 0, y: 0, z: 0, rot: 0, s: f.tf?.s || 1 }; delete f.ref; await saveModel(f); S.viewer.updateModel(viewRec(f)); endKnownPlace(); afterPlace(f);
   };
   $('#kcOk', bar).onclick = async () => {
     const r = solve();
-    if (!r?.tf) { toast('คลิกจุด A และกรอกพิกัดให้ครบก่อน', 'error'); return; }
-    f.tf = r.tf; await saveModel(f); S.viewer.updateModel(viewRec(f));
+    if (!r?.tf || !K.pts[1] || !target(1)) { toast('คลิกจุดอ้างอิง A และ B แล้วกรอกพิกัดให้ครบทั้ง 2 จุด', 'error'); return; }
+    if (r.text && /ใกล้กันเกินไป/.test(r.text)) { toast(r.text, 'error'); return; }
+    const enz = (i) => ['e', 'n', 'z'].map(k => num($(`[data-k${k}="${i}"]`, bar)));
+    f.tf = r.tf;
+    f.ref = { kind: 'known', pts: [0, 1].map(i => ({ local: K.pts[i].local.map(v => +(+v).toFixed(4)), enz: enz(i) })), at: Date.now() }; await saveModel(f); S.viewer.updateModel(viewRec(f));
     endKnownPlace(); afterPlace(f);
     toast(`วางตำแหน่ง “${f.name}” แล้ว — ${r.text} (แก้ตัวเลขได้ที่ “หน่วย / แกนตั้ง / ตำแหน่ง”)`, 'ok', 6000);
   };
@@ -1998,6 +2021,7 @@ function startKnownPlace(f) {
 }
 function afterPlace(f) {
   for (const d of [...S.defects].filter(x => x.floorId === f.id)) { if (autoSize(d)) db.put('defects', d); }
+  applyVisibility(); renderTabs();
   updateCutRange(); renderPins(); renderModelLabels(); renderRight(true);
   if (isSolo()) fitModel(f); else S.viewer.setView('iso');
 }
