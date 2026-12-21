@@ -85,23 +85,18 @@ export const BUILTIN = {
       { key: 'path', label: 'ระยะทาง', kind: 'num', unit: 'มม.' },
       { key: 'time', label: 'เวลา', kind: 'num', unit: 'μs' },
       { key: 'velocity', label: 'ความเร็วคลื่น (ถ้าอ่านจากเครื่อง)', kind: 'num', unit: 'm/s' },
-      { key: 'group', label: 'กลุ่มกำลังคอนกรีตที่ใช้เทียบเกณฑ์', kind: 'select', options: ['สูงกว่า M25', 'ไม่เกิน M25'] },
     ],
-    variantField: 'group', defaultVariant: 'สูงกว่า M25',
+    // Company standard 7 Dec 2026: IS 13311 (Part 1):1992 Table 2 (direct transmission); grading only, never compressive strength
+    critVer: 'IS13311-1992',
     bands: {
-      'ไม่เกิน M25': [
+      default: [
         { min: 4500, max: '', label: 'ดีเยี่ยม (Excellent)', level: 'ok' },
-        { min: 3750, max: 4500, label: 'ดี (Good)', level: 'ok' },
-        { min: 3500, max: 3750, label: 'ดี (Good)', level: 'ok' },
-        { min: '', max: 3500, label: 'น่าสงสัย (Doubtful)', level: 'bad' },
-      ],
-      'สูงกว่า M25': [
-        { min: 4500, max: '', label: 'ดีเยี่ยม (Excellent)', level: 'ok' },
-        { min: 3750, max: 4500, label: 'ดี (Good)', level: 'ok' },
-        { min: '', max: 3750, label: 'น่าสงสัย (Doubtful)', level: 'bad' },
+        { min: 3500, max: 4500, label: 'ดี (Good)', level: 'ok' },
+        { min: 3000, max: 3500, label: 'ปานกลาง (Medium)', level: 'warn' },
+        { min: '', max: 3000, label: 'น่าสงสัย (Doubtful) — ควรตรวจสอบเพิ่มเติม', level: 'bad' },
       ],
     },
-    criteriaNote: 'IS 516 (Part 5/Sec 1):2018 ตารางที่ 1 รวม Amendment 1 — ใช้จัดระดับคุณภาพเท่านั้น ไม่ใช้ประมาณกำลังอัด ; ถ้าไม่ทราบกำลังอัดออกแบบให้ใช้กลุ่ม “สูงกว่า M25” ซึ่งเข้มกว่า',
+    criteriaNote: 'IS 13311 (Part 1):1992 ตารางที่ 2 (สำหรับความเร็วคลื่นจากการวัดโดยตรง) ; วิธีทดสอบตาม มยผ. 1504-51 และ ASTM C597-22 — ใช้จัดระดับคุณภาพและความสม่ำเสมอเท่านั้น ไม่ใช้ประมาณกำลังอัด',
     calc(v, p, bands) {
       const out = [];
       let vel = num(v.velocity);
@@ -109,13 +104,11 @@ export const BUILTIN = {
       if (vel == null && path != null && t) vel = path / t * 1000;
       if (vel == null) return { out, level: null };
       out.push({ key: 'vel', label: 'ความเร็วคลื่น', value: r(vel, 0), unit: 'm/s' });
-      const grp = bands[v.group] ? v.group : this.defaultVariant;
-      out.push({ key: 'grp', label: 'กลุ่มเกณฑ์ที่ใช้', value: grp + (v.group ? '' : ' (ค่าเริ่มต้น)') });
-      const b = bandOf(bands[grp], vel);
+      const b = bandOf(bands.default, vel);
       const notes = [];
       if (/อ้อม|กึ่ง/.test(v.mode || '')) notes.push('U4');
       if (/ชื้น|เปียก/.test(v.moisture || '')) notes.push('U3');
-      if (b?.level === 'bad') notes.push('U2');
+      if (b && /ปานกลาง|น่าสงสัย/.test(b.label)) notes.push('U2 (ถ้ามีผล Rebound บริเวณเดียวกัน)');
       if (notes.length) out.push({ key: 'notes', label: 'หมายเหตุที่ต้องเขียน', value: ['U1', ...notes].join(', ') });
       return { out, level: b?.level || 'info', grade: b?.label || null, value: vel };
     },
@@ -370,7 +363,7 @@ export const BUILTIN = {
       { key: 'd1', label: 'วันที่วัดครั้งล่าสุด', kind: 'date' },
       { key: 'gauge', label: 'อุปกรณ์ (Tell-tale / Crack gauge)', kind: 'text' },
     ],
-    criteriaNote: 'แสดงการเปลี่ยนแปลงของความกว้างรอยร้าว (การวัดพิกัดด้วยกล้องใช้ระบบบันทึกพิกัดรอยร้าว)',
+    criteriaNote: 'แสดงการเปลี่ยนแปลงของความกว้างรอยร้าวจาก Tell-tale / Crack gauge (ถ้าวัดแนวรอยร้าวด้วยกล้อง ใช้ชนิด “พิกัดรอยร้าวด้วยกล้อง Total Station”)',
     calc(v) {
       const a = num(v.w0), b = num(v.w1);
       if (a == null && b == null) return { out: [], level: null };
@@ -397,7 +390,58 @@ export const BUILTIN = {
     },
   },
 };
-export const BUILTIN_ORDER = ['ferro', 'upv', 'rebound', 'core', 'halfcell', 'carbonation', 'chloride', 'hardness', 'level', 'deflection', 'plumb', 'crack', 'loadtest'];
+// ------------------------------------------------------------------ Total Station (ระบบบันทึกพิกัดแยก เปิดจากปุ่มในการ์ด — ค่าในการ์ดเป็นสรุปที่ระบบนั้นส่งกลับมา)
+BUILTIN.tsCrack = {
+  label: 'พิกัดรอยร้าวด้วยกล้อง Total Station', short: 'รอยร้าว TS', prefix: 'TS', cat: 'ง. รอยร้าว', locationFirst: true, tscm: 'crack',
+  fields: [],
+  criteriaNote: 'ยิงจุดอ้างอิงและแนวรอยร้าวด้วยกล้อง (ไม่ใช้ปริซึม หรือไม้ปริซึมสำหรับพื้น/ท้องพื้น) ในระบบบันทึกพิกัด ได้แบบรูปรอยร้าวตามมาตราส่วนจริง ความยาว ความกว้างสูงสุด และการเปลี่ยนแปลงเทียบรอบแรก',
+  calc(v) {
+    const s = v.sum;
+    if (!s) return { out: [], level: null };
+    const out = [{ key: 'surf', label: 'พื้นผิว', value: s.surf || '' }];
+    if (s.round) out.push({ key: 'round', label: 'รอบล่าสุด', value: s.round + (s.rounds > 1 ? ` (วัด ${s.rounds} รอบ)` : '') });
+    if (s.n != null) out.push({ key: 'n', label: 'จำนวนรอยร้าว', value: s.n, unit: 'เส้น' }, { key: 'len', label: 'ความยาวรวม', value: s.len, unit: 'ม.' });
+    if (s.maxW != null) out.push({ key: 'maxW', label: 'ความกว้างสูงสุด', value: s.maxW, unit: 'มม.' });
+    if (s.dW != null) out.push({ key: 'dW', label: 'ความกว้างสูงสุดเปลี่ยนจากรอบแรก', value: (s.dW > 0 ? '+' : '') + s.dW, unit: 'มม.' });
+    if (s.dLen != null) out.push({ key: 'dLen', label: 'ความยาวรวมเปลี่ยนจากรอบแรก', value: (s.dLen > 0 ? '+' : '') + s.dLen, unit: 'ม.' });
+    if (!s.n) return { out, level: 'info', grade: s.ready ? 'ยังไม่มีแนวรอยร้าว' : 'ยังไม่มีระบบพิกัด' };
+    return { out, level: 'info', grade: `${s.n} เส้น · ยาวรวม ${s.len} ม.` + (s.maxW != null ? ` · กว้างสุด ${s.maxW} มม.` : ''), value: s.maxW ?? s.len };
+  },
+};
+BUILTIN.tsBeam = {
+  label: 'การแอ่นตัวคานด้วยกล้อง Total Station', short: 'แอ่นตัว TS', prefix: 'TB', cat: 'ค. รูปทรงและการเสียรูป', locationFirst: true, tscm: 'beam',
+  fields: [],
+  criteriaNote: 'ยิง 3 จุดต่อคาน (ปลาย–กลาง–ปลาย) ในระบบบันทึกพิกัด คำนวณ δ เทียบเส้นอ้างอิงระหว่างปลายคาน ตรวจคุณภาพข้อมูลทันที และประเมินเทียบเกณฑ์ L/… ที่ตั้งในระบบนั้น (ค่าเริ่มต้นของงานจากแอปนี้ L/360)',
+  calc(v) {
+    const s = v.sum;
+    if (!s) return { out: [], level: null };
+    const out = [{ key: 'nb', label: 'จำนวนคาน', value: s.n + (s.nAll > s.n ? ` (ค่าไม่ครบ ${s.nAll - s.n})` : ''), unit: 'ตัว' }];
+    if (!s.n) return { out, level: 'info', grade: 'ยังไม่มีคานที่คำนวณได้' };
+    out.push({ key: 'worst', label: 'แอ่นมากที่สุด', value: `คาน ${s.worst} · ${s.d}`, unit: 'มม.' }, { key: 'ratio', label: 'L/δ ต่ำสุด', value: s.ratio ? `L/${s.ratio}` : '-' },
+      { key: 'fail', label: `ไม่ผ่าน L/${s.limit}`, value: s.fail, unit: 'คาน' }, { key: 'retake', label: 'ข้อมูลควรยิงซ้ำ', value: s.retake, unit: 'คาน' });
+    const level = s.fail ? 'bad' : s.warn ? 'warn' : 'ok';
+    return { out, level, grade: s.fail ? `ไม่ผ่าน ${s.fail} คาน` : `ผ่าน L/${s.limit}`, value: Math.abs(s.d) };
+  },
+};
+
+// ------------------------------------------------------------------ ระดับพื้นสำหรับ Contour (1 หมุด = 1 พื้นที่สำรวจ มีข้อมูล จุดอ้างอิง และเส้น Contour ของตัวเอง)
+// value: { data (survey, topo.js), refs [{id, pt}], fit, opacity, sum, at } — opened from the card (contour editor)
+BUILTIN.levelCt = {
+  label: 'ระดับพื้นสำหรับ Contour (กล้องระดับ)', short: 'Contour', prefix: 'CT', cat: 'ค. รูปทรงและการเสียรูป', locationFirst: true, contour: true,
+  fields: [],
+  criteriaNote: 'ปักหมุดที่พื้นที่สำรวจก่อน แล้วเปิดจากการ์ดเพื่อกรอกตำแหน่งจุด (X, Y หรือจากกล้อง Total Station) และค่าอ่านไม้ระดับ ระบบสร้างแผนที่เส้นชั้นความสูงเป็นรูปแรกของจุด (ใช้ในรายงาน) และถ้าวางจุดอ้างอิง 2–3 จุดบนโมเดล จะแสดงผิวระดับและเส้นชั้นความสูงบนโมเดลด้วย',
+  calc(v) {
+    const s = v.sum;
+    if (!s || !s.n) return { out: [], level: null };
+    const f3 = (x) => (x > 0.0005 ? '+' : '') + (+x).toFixed(3);
+    const out = [{ key: 'n', label: 'จำนวนจุดระดับ', value: s.n, unit: 'จุด' }];
+    if (s.zmin != null) out.push({ key: 'zmin', label: 'ระดับต่ำสุด', value: f3(s.zmin), unit: 'ม.' }, { key: 'zmax', label: 'ระดับสูงสุด', value: f3(s.zmax), unit: 'ม.' }, { key: 'dz', label: 'ผลต่างระดับ', value: Math.round((s.zmax - s.zmin) * 1000), unit: 'มม.' });
+    if (s.iv) out.push({ key: 'iv', label: 'ช่วงเส้นชั้นความสูง', value: s.iv, unit: 'ม.' });
+    return { out, level: 'info', grade: s.ready ? `ผลต่างระดับ ${Math.round((s.zmax - s.zmin) * 1000)} มม.` : 'ข้อมูลยังสร้างเส้นชั้นไม่ได้', value: s.zmax != null ? (s.zmax - s.zmin) * 1000 : null };
+  },
+};
+
+export const BUILTIN_ORDER = ['ferro', 'upv', 'rebound', 'core', 'halfcell', 'carbonation', 'chloride', 'hardness', 'level', 'levelCt', 'deflection', 'tsBeam', 'plumb', 'crack', 'tsCrack', 'loadtest'];
 export const PRESETS = [
   { label: 'สถานีทดสอบ: Ferro Scan + UPV + Rebound', ids: ['ferro', 'upv', 'rebound'] },
 ];
@@ -441,7 +485,8 @@ export function typeDef(project, id) {
     };
   }
   return { ...base, id, calc, label: ov.label || base.label, short: ov.short || base.short, prefix: ov.prefix || base.prefix, hidden: !!ov.hidden,
-    bands: ov.bands ? clone(ov.bands) : clone(base.bands || {}), paramValues };
+    // project overrides made for an older criteria set are dropped (e.g. UPV groups before IS 13311)
+    bands: ov.bands && (!base.critVer || ov.critVer === base.critVer) ? clone(ov.bands) : clone(base.bands || {}), paramValues };
 }
 
 export function allTypes(project, { includeHidden = false } = {}) {

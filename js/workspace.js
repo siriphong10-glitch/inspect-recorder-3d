@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { db, uid, blobUrl, forgetUrl } from './db.js';
 import { $, $$, esc, h, modal, confirmBox, promptBox, toast, pickFiles, compressImage, debounce, naturalCmp } from './utils.js';
-import { loadBundle, touch, suggestNo, isDuplicateNo, renumberAll } from './project.js';
+import { loadBundle, touch, suggestNo, isDuplicateNo, renumberAll, compactNumbers, dupNumbers, normNo } from './project.js';
 import { TYPE_LABELS, fieldByRole, severityInfo, NO_SEVERITY_COLOR, textOn, defectTitle, groupKey, parseQty, fmtQty, repairQty, QTY_UNITS } from './templates.js';
 import { dropdown, projectDialog, editLogin, keysDialog } from './app.js';
 import * as sync from './sync.js';
@@ -11,6 +11,8 @@ import { renderDashboard, exportDashboardPng } from './dashboard.js';
 import { Viewer, polyArea3, pathLength, centroid3 } from './viewer3d.js';
 import { FORMATS, ACCEPT, UNITS, detectFormat, storeFile, fileOf, parse, WARN_MB, MAX_MB } from './models.js';
 import './keypad.js';
+import { CT_TEST, contourObject, ctSummary, contourPng, surveyOf, fit3, levelAt3 } from './contour3d.js';
+import { sgn } from './topo.js';
 
 const ICON = {
   select: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3l14 8-6 1.5L10 19z"/></svg>',
@@ -65,6 +67,8 @@ export async function openWorkspace(root, projectId) {
   await loadModels(true);
   if (S.mode === 'overview') renderDash();
   startPolling();
+  // มีจุดทดสอบ Total Station: เตรียมโปรแกรมและข้อมูลกล้องไว้ในเครื่องเงียบ ๆ ตอนยังมีสัญญาณ (เปิดหมุดได้ทันที / ใช้ได้ตอนไม่มีสัญญาณ)
+  if (navigator.onLine && S.tests.some(t => t.tests?.tsCrack || t.tests?.tsBeam)) setTimeout(() => import('./tscm.js').then(m => m.prepare(P(), { quiet: true })).catch(() => {}), 2500);
   return true;
 }
 
@@ -118,9 +122,21 @@ export function defectColor(project, d) {
 }
 
 // display coordinates of a point stored in a model's frame (metres, y-up): E, N, EL in the file's own coordinates
+// Coordinates shown and exported (E, N, EL in metres) are in the project frame: a model left where its file puts it
+// shows its own coordinates (plus the point-cloud shift); a model moved / rotated (aligned, or placed with known
+// coordinates) shows where its points now are, measured in the frame of the models that were not moved.
+let BASE_SHIFT = [0, 0, 0];
+export const baseShift = () => BASE_SHIFT;
+const tfIdentity = (tf) => !tf || (!tf.x && !tf.y && !tf.z && !tf.rot && (tf.s || 1) === 1);
+export function setBaseShift(floors) { BASE_SHIFT = (floors.find(f => tfIdentity(f.tf) && f.shift) || {}).shift || [0, 0, 0]; }
 export function coordOf(model, p) {
-  const sh = model?.shift || [0, 0, 0];
-  return { e: p[0] + sh[0], n: -p[2] + sh[1], z: p[1] + sh[2] };
+  const tf = model?.tf;
+  if (tfIdentity(tf)) { const sh = model?.shift || [0, 0, 0]; return { e: p[0] + sh[0], n: -p[2] + sh[1], z: p[1] + sh[2] }; }
+  const s = tf.s || 1, a = (tf.rot || 0) * Math.PI / 180, c = Math.cos(a), sn = Math.sin(a);
+  const x = p[0] * s, y = p[1] * s, z = p[2] * s; // rotation about +Y (three.js): x' = x cos + z sin, z' = −x sin + z cos
+  const wx = x * c + z * sn + (tf.x || 0), wy = y + (tf.y || 0), wz = -x * sn + z * c + (tf.z || 0);
+  const b = BASE_SHIFT;
+  return { e: wx + b[0], n: -wz + b[1], z: wy + b[2] };
 }
 const fmtC = (c) => `E ${c.e.toFixed(2)} • N ${c.n.toFixed(2)} • EL ${c.z.toFixed(2)}`;
 
@@ -155,11 +171,11 @@ function renderShell() {
     <div class="ws-main">
       <aside class="ws-left ${(localStorage.getItem('ir3_left_collapsed') ?? (window.innerWidth < 760 ? '1' : '0')) === '1' ? 'collapsed' : ''}" id="left">
         <button class="ltoggle" id="lToggle" title="ซ่อน/แสดงรายการ ( [ )"></button>
-        <div class="lhead"><h4><span class="seg lscope" id="lScope"><button type="button" data-scope="floor" class="${listScope() === 'floor' ? 'on' : ''}">โมเดลนี้</button><button type="button" data-scope="all" class="${listScope() === 'all' ? 'on' : ''}">ทั้งโครงการ</button></span><span class="muted" id="lcount"></span></h4>
+        <div class="lhead"><h4><span class="seg lscope" id="lScope"><button type="button" data-scope="floor" class="${listScope() === 'floor' ? 'on' : ''}">โมเดลนี้</button><button type="button" data-scope="all" class="${listScope() === 'all' ? 'on' : ''}">ทั้งโครงการ</button></span><span class="muted" id="lcount"></span><button type="button" class="btn sm ghost edit-only lrenum" id="lRenum" title="ปิดช่องเลขที่หายไปหลังลบจุด โดยคงลำดับเดิม เช่น ลบจุด 21 แล้ว 22 → 21">⇅ รันเลขใหม่</button></h4>
           <div class="lrow"><input class="inp" id="lfilter" type="text" placeholder="${isTest() ? 'ค้นหารหัส / ชนิดการทดสอบ' : 'ค้นหาเลข / หัวข้อ'}">
           <select class="inp" id="lsort" title="การเรียงรายการ">${(isTest()
             ? [['no', 'เรียงตามรหัส'], ['test', 'จัดกลุ่มตามการทดสอบ']]
-            : [['no', 'เรียงตามเลข'], ['cat', 'จัดกลุ่มตามหมวดงาน'], ['title', 'จัดกลุ่มตามหัวข้อ']]).map(([v, l]) => `<option value="${v}" ${listSort() === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+            : [['no', 'เรียงตามเลข'], ['cat', 'จัดกลุ่มตามหมวดงาน'], ['title', 'จัดกลุ่มตามหัวข้อ'], ['model', 'จัดกลุ่มตามโมเดล / พื้นที่']]).map(([v, l]) => `<option value="${v}" ${listSort() === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
         <div class="dlist" id="dlist"></div>
       </aside>
       <div class="ws-canvas" id="canvas"></div>
@@ -185,26 +201,31 @@ function renderShell() {
     if (fmt === 'dashboard' || (!fmt && S.mode === 'overview')) { if (S.mode !== 'overview') await setMode('overview'); exportDashboardPng(P()); return; }
     if (fmt === 'tests' || (!fmt && isTest())) { const { exportTestsDialog } = await import('./test-export.js'); exportTestsDialog(S.project.id); return; }
     if (fmt === 'view') { exportView(); return; }
+    if (!fmt || fmt === 'word' || fmt === 'pdf') { const r = await import('./report.js'); r.setSnapshotter(reportSnap); r.exportDialog(S.project.id, fmt || 'word'); return; }
     const { exportDialog } = await import('./export3d.js');
-    exportDialog(S.project.id, fmt || 'excel', snapshotFn);
+    exportDialog(S.project.id, fmt, snapshotFn);
   };
   $('#btnExport').onclick = () => openExport();
   $('#btnExportMenu').onclick = async (e) => {
     const anchor = e.currentTarget;
     const { EXPORT_FORMATS } = await import('./export3d.js');
-    dropdown(anchor, [...EXPORT_FORMATS.map(f => ({
+    const { EXPORT_FORMATS: RF } = await import('./report.js');
+    dropdown(anchor, [...RF, ...EXPORT_FORMATS].map(f => ({
       html: `<span class="fmt-ic" style="background:${f.color}">${f.icon}</span><span class="fmt-txt">${esc(f.label)}<small>${esc(f.desc)}</small></span>`,
       fn: () => openExport(f.id),
-    })), {
+    })).concat([{
       html: `<span class="fmt-ic" style="background:#0369a1">◉</span><span class="fmt-txt">ภาพมุมมองนี้ (.png)<small>ภาพโมเดลตามมุมกล้องปัจจุบัน พร้อมหมุด</small></span>`,
       fn: () => openExport('view'),
+    }, {
+      html: `<span class="fmt-ic" style="background:#2e368e">✎</span><span class="fmt-txt">แบบฟอร์มจดข้อมูลหน้างาน (พิมพ์ / PDF)<small>Rebound · UPV · Hardness · ระดับ · Total Station · Contour</small></span>`,
+      fn: async () => { const { fieldFormsDialog } = await import('./fieldforms.js'); fieldFormsDialog({ project: P(), floors: S.floors, tests: S.tests }, S.floorId); },
     }, '-', {
-      html: `<span class="fmt-ic" style="background:#0f766e">T</span><span class="fmt-txt">ผลทดสอบ (CSV / Excel)<small>ตารางผลแยกตามชนิดการทดสอบ พร้อมเกณฑ์</small></span>`,
+      html: `<span class="fmt-ic" style="background:#0f766e">T</span><span class="fmt-txt">ผลทดสอบ (Word / Excel / CSV)<small>ตารางผลแยกตามชนิดการทดสอบ พร้อมเกณฑ์</small></span>`,
       fn: () => openExport('tests'),
     }, {
       html: `<span class="fmt-ic" style="background:#7c3aed">▦</span><span class="fmt-txt">ภาพ Dashboard (.png)<small>ภาพรวมโครงการ 1 หน้า สำหรับนำเสนอ</small></span>`,
       fn: () => openExport('dashboard'),
-    }]);
+    }]));
   };
   sync.renderStatus();
   if ($('#btnAuth')) $('#btnAuth').onclick = () => {
@@ -219,6 +240,7 @@ function renderShell() {
       { label: '🔑 จัดการรหัสผ่าน', fn: () => keysDialog() },
       '-'] : []),
     { label: `👤 ชื่อผู้บันทึก: ${localStorage.getItem('ir3_user') || '(ยังไม่ได้ตั้ง)'}`, fn: async () => { const n = await promptBox('ชื่อผู้บันทึก', localStorage.getItem('ir3_user') || '', { label: 'ใช้แสดงในหน้าภาพรวมว่าใครบันทึกจุดไหน' }); if (n) { localStorage.setItem('ir3_user', n); toast('บันทึกชื่อแล้ว', 'ok'); } } },
+    { label: '📐 เตรียมข้อมูลกล้องไว้ใช้หน้างาน (ใช้ได้แม้ไม่มีสัญญาณ)', fn: async () => { toast('กำลังดึงโปรแกรมและข้อมูลกล้อง…'); try { const m = await import('./tscm.js'); await m.prepare(P()); } catch (e) { toast('เตรียมไม่สำเร็จ: ' + e.message, 'error', 5000); } } },
     { label: '⤓ ส่งออกแพ็กข้อมูล / สำรอง (.zip)', fn: async () => { const { exportDialog } = await import('./export3d.js'); exportDialog(P().id, 'pack', snapshotFn); } },
   ]);
   $('#lfilter').oninput = (e) => { S.filter = e.target.value; renderList(); };
@@ -228,6 +250,7 @@ function renderShell() {
   });
   $('#lsort').onchange = (e) => { try { localStorage.setItem(isTest() ? 'ir3_list_sort_t' : 'ir3_list_sort', e.target.value); } catch { /* */ } renderList(); };
   $('#lToggle').onclick = toggleLeft;
+  if ($('#lRenum')) $('#lRenum').onclick = closeNumberGaps;
   renderTitle();
   renderTools();
   setupCanvas();
@@ -285,7 +308,7 @@ function renderTitle() {
   S.root.firstElementChild.style.setProperty('--accent', p.accent);
 }
 
-function refreshAll() { renderTabs(); renderList(); renderPins(); renderRight(); if (S.mode === 'overview') renderDash(); }
+function refreshAll() { renderTabs(); renderList(); renderPins(); renderRight(); renderContour3d(); if (S.mode === 'overview') renderDash(); }
 
 async function renumber() {
   if (P().numbering === 'manual' && !(await confirmBox('เรียงเลขใหม่เป็น 1…n ตามลำดับโมเดลและเลขเดิม? เลขที่กำหนดเองไว้จะถูกแทนที่'))) return;
@@ -293,6 +316,38 @@ async function renumber() {
   await touch(P());
   refreshAll();
   toast('เรียงเลขลำดับใหม่แล้ว', 'ok');
+}
+
+// "รันเลขใหม่": close the gaps left by deleted pins (defects: number; tests: each test's code), order kept.
+// Never automatic — a deleted pin's number may be reused on purpose for a replacement pin.
+async function closeNumberGaps() {
+  if (!canEdit()) return;
+  const test = isTest();
+  const items = test ? S.tests : S.defects;
+  const values = test ? items.flatMap(st => Object.values(st.codes || {}).concat(Object.keys(st.codes || {}).length ? [] : [st.code])) : items.map(d => d.no);
+  const map = compactNumbers(values);
+  const dups = dupNumbers(values);
+  const dupTxt = dups.size ? `\n\nมีเลขซ้ำ ${dups.size} เลข (${[...dups].slice(0, 6).join(', ')}${dups.size > 6 ? ' …' : ''}) — คงไว้ตามเดิม แก้เองได้ที่ช่องเลขของจุดนั้น` : '';
+  if (!map.size) { toast(`เลข${test ? 'รหัส' : 'ลำดับ'}เรียงต่อกันอยู่แล้ว ไม่มีช่องว่าง${dups.size ? ` • มีเลขซ้ำ ${dups.size} เลข` : ''}`, dups.size ? 'error' : 'ok', 4000); return; }
+  const pairs = [...map].sort((a, b) => naturalCmp(a[0], b[0]));
+  const ex = pairs.slice(0, 10).map(([a, b]) => `${a} → ${b}`).join(', ') + (pairs.length > 10 ? ` และอีก ${pairs.length - 10}` : '');
+  if (!(await confirmBox(`รันเลขใหม่ทั้งโครงการ (${test ? 'จุดทดสอบ' : 'ความเสียหาย'}) โดยคงลำดับเดิม — เลขจะเปลี่ยน ${pairs.length} เลข\n${ex}${dupTxt}`))) return;
+  let n = 0;
+  for (const it of items) {
+    let changed = false;
+    if (test) {
+      for (const [k, c] of Object.entries(it.codes || {})) { const nv = map.get(String(c).trim()); if (nv) { it.codes[k] = nv; changed = true; } }
+      const ids = Object.keys(it.tests || {});
+      const nc = ids.length ? it.codes[ids[0]] : map.get(String(it.code).trim());
+      if (nc && nc !== it.code) { it.code = nc; changed = true; }
+    } else {
+      const nv = map.get(String(it.no).trim()); if (nv) { it.no = nv; changed = true; }
+    }
+    if (changed) { it.updatedAt = Date.now(); await db.put('defects', it); n++; }
+  }
+  await touch(P());
+  refreshAll();
+  toast(`รันเลขใหม่แล้ว ${n} จุด`, 'ok');
 }
 
 // ===================================================================== models (stored in the "floors" table)
@@ -308,7 +363,9 @@ function renderTabs() {
     <button class="fpick" title="เลือกโมเดล / แสดง-ซ่อน"><span class="fname">${f.visible === false ? '🚫 ' : ''}${esc(f.name)}</span><span class="cnt">${n} จุด</span><span class="fpos">${i + 1}/${S.floors.length}</span><span class="caret">▾</span></button>
     <button class="icon-btn fnext" title="โมเดลถัดไป (Page Down)" ${i === S.floors.length - 1 ? 'disabled' : ''}>▶</button>
     <button class="btn sm ghost fmenu" title="จัดการโมเดลนี้">⋮ ${canEdit() ? 'จัดการโมเดล' : 'โมเดล'}</button>
+    ${S.floors.length > 1 ? `<span class="seg area-seg" title="หลายพื้นที่ในโครงการเดียว: ดูทุกโมเดลตามตำแหน่งในอาคาร หรือดูทีละพื้นที่"><button data-solo="0" class="${isSolo() ? '' : 'on'}">ทุกพื้นที่</button><button data-solo="1" class="${isSolo() ? 'on' : ''}">เฉพาะพื้นที่นี้</button></span>` : ''}
   </div>`);
+  $$('[data-solo]', el).forEach(b => b.onclick = () => setSolo(b.dataset.solo === '1'));
   $('.fprev', el).onclick = () => stepFloor(-1);
   $('.fnext', el).onclick = () => stepFloor(1);
   $('.fpick', el).onclick = (e) => floorPicker(e.currentTarget);
@@ -317,12 +374,14 @@ function renderTabs() {
     { label: '⤢ ซูมให้เห็นทั้งโมเดลนี้', fn: () => fitModel(f) },
     { label: f.visible === false ? '👁 แสดงโมเดลนี้' : '🚫 ซ่อนโมเดลนี้', fn: () => toggleVisible(f) },
     { label: 'ⓘ ข้อมูลไฟล์โมเดล', fn: () => modelInfo(f) },
+    ...(S.floors.length > 1 ? [{ label: localStorage.getItem('ir3_mlabels') === '0' ? '🏷 แสดงป้ายชื่อโมเดลในภาพรวม' : '🏷 ซ่อนป้ายชื่อโมเดลในภาพรวม', fn: () => { try { localStorage.setItem('ir3_mlabels', localStorage.getItem('ir3_mlabels') === '0' ? '1' : '0'); } catch { /* */ } renderModelLabels(); } }] : []),
     ...(canEdit() ? [
       '-',
       { label: '✎ เปลี่ยนชื่อโมเดล', fn: () => renameFloor(f) },
       { label: '⚙ หน่วย / แกนตั้ง / ตำแหน่ง', fn: () => modelSettings(f) },
       { label: '⟳ แทนที่ด้วยไฟล์รุ่นใหม่ (หมุดเดิมอยู่ครบ)', fn: () => replaceModel(f) },
-      ...(S.floors.length > 1 ? [{ label: '⌖ จัดตำแหน่งให้ตรงกับโมเดลอื่น (จับคู่ 2 จุด)', fn: () => startAlign(f) }] : []),
+      { label: '📍 วางตำแหน่งด้วยพิกัดที่ทราบ (กริด / ระดับชั้น) — สำหรับพื้นที่ที่ไม่ซ้อนกับโมเดลอื่น', fn: () => startKnownPlace(f) },
+      ...(S.floors.length > 1 ? [{ label: '⌖ จัดตำแหน่งให้ตรงกับโมเดลอื่น (จับคู่ 2 จุด — โมเดลที่ซ้อนกัน)', fn: () => startAlign(f) }] : []),
       ...(i > 0 ? [{ label: '↑ ย้ายลำดับขึ้น', fn: () => moveFloor(f, -1) }] : []),
       ...(i < S.floors.length - 1 ? [{ label: '↓ ย้ายลำดับลง', fn: () => moveFloor(f, 1) }] : []),
       '-',
@@ -330,6 +389,7 @@ function renderTabs() {
     ] : []),
   ]);
   box.appendChild(el);
+  renderModelLabels();
 }
 
 function stepFloor(dir) {
@@ -372,10 +432,12 @@ function toggleVisible(f) {
   const m = S.viewer?.models.get(f.id); if (m) S.viewer.updateModel(viewRec(f));
   renderTabs(); renderPins(); updateCutRange();
 }
-const viewRec = (f) => ({ ...f, unitScale: UNITS[f.unit || 'm']?.[1] || 1, visible: f.visible !== false });
+const viewRec = (f) => ({ ...f, unitScale: UNITS[f.unit || 'm']?.[1] || 1, visible: S?.floors?.length > 1 && localStorage.getItem('ir3_solo_' + S.project.id) === '1' ? f.id === S.floorId : f.visible !== false });
 
 function selectFloor(id, fit = false) {
+  const was = S.floorId;
   S.floorId = id;
+  if (isSolo() && was !== id) { applyVisibility(); updateCutRange(); fit = true; }
   S.draft = null; S.viewer?.setDraft([]);
   if (S.selectedId && selected()?.floorId !== id) S.selectedId = null;
   renderTabs(); renderList(); renderPins(); renderRight();
@@ -393,7 +455,7 @@ async function renameFloor(f) {
   if (!n) return;
   f.name = n; await saveModel(f); renderTabs();
 }
-async function saveModel(f) { const rec = { ...f }; delete rec.visible; await db.put('floors', rec); await touch(P()); }
+async function saveModel(f) { const rec = { ...f }; delete rec.visible; await db.put('floors', rec); await touch(P()); setBaseShift(S.floors); renderModelLabels(); }
 
 async function moveFloor(f, dir) {
   const i = S.floors.indexOf(f), j = i + dir;
@@ -478,6 +540,7 @@ function setLoading(msg) {
   $('span', el).textContent = msg;
 }
 async function loadModels(fit) {
+  setBaseShift(S.floors);
   const hidden = new Set(JSON.parse(localStorage.getItem('ir3_hidden') || '[]'));
   S.floors.forEach(f => { f.visible = !hidden.has(f.id); });
   updateEmpty();
@@ -566,7 +629,7 @@ async function importOne(file, preset = {}) {
     setLoading(null);
     updateEmpty(); updateCutRange(); refreshAll(); fitModel(f);
     toast(`นำเข้า “${f.name}” แล้ว${sync.REMOTE ? ' — กำลังอัปโหลดขึ้นระบบกลาง (ดูสถานะมุมขวาบน)' : ''}`, 'ok', 4500);
-    if (S.floors.length > 1) toast('ถ้าโมเดลนี้ไม่ซ้อนตรงกับโมเดลเดิม ใช้เมนู “⋮ จัดการโมเดล → จัดตำแหน่ง”', 'info', 6000);
+    if (S.floors.length > 1) toast('ถ้าเป็นอีกพื้นที่ของอาคาร ใช้เมนู “⋮ จัดการโมเดล → วางตำแหน่งด้วยพิกัดที่ทราบ” · ถ้าซ้อนกับโมเดลเดิม ใช้ “จัดตำแหน่งให้ตรงกับโมเดลอื่น”', 'info', 7000);
     return f;
   } catch (e) { setLoading(null); console.error(e); toast('บันทึกโมเดลไม่สำเร็จ: ' + e.message, 'error', 6000); }
 }
@@ -698,7 +761,8 @@ function renderList() {
   const box = $('#dlist');
   const all = scopeItems();
   const wide = listScope() === 'all';
-  $('#lcount').textContent = `${all.length} จุด${wide ? ` • ${new Set(all.map(d => d.floorId)).size} โมเดล` : ''}`;
+  const dups = dupNumbers(S.defects.map(d => d.no));
+  $('#lcount').innerHTML = esc(`${all.length} จุด${wide ? ` • ${new Set(all.map(d => d.floorId)).size} โมเดล` : ''}`) + (dups.size ? ` <span class="dupnote" title="${esc([...dups].join(', '))}">• เลขซ้ำ ${dups.size}</span>` : '');
   const q = S.filter.trim().toLowerCase();
   const list = all.filter(d => !q || `${d.no} ${defectTitle(P(), d)} ${wide ? floorName(d.floorId) : ''}`.toLowerCase().includes(q))
     .sort((a, b) => naturalCmp(a.no, b.no));
@@ -707,6 +771,7 @@ function renderList() {
   const catOrder = (d, k) => (k === 'งานโครงสร้าง' ? 0 : /ระบบ|ไฟฟ้า|สุขาภิบาล|ประปา|ปรับอากาศ|อัคคีภัย|ลิฟต์/.test(k) ? 1 : k === 'ไม่ระบุหมวดงาน' ? 3 : 2);
   const groups = mode === 'cat' ? groupList(list, workCat, (d, k) => k, catOrder)
     : mode === 'title' ? groupList(list, (d) => groupKey(P(), d), (d) => defectTitle(P(), d))
+    : mode === 'model' ? groupList(list, (d) => d.floorId, (d) => floorName(d.floorId) || 'ไม่ระบุโมเดล', (d) => S.floors.findIndex(f => f.id === d.floorId))
       : [{ label: '', items: list }];
   for (const g of groups) {
     if (g.label) groupHead(box, g);
@@ -716,7 +781,7 @@ function renderList() {
     const elf = fieldByRole(tpl, 'element'), sf = fieldByRole(tpl, 'severity');
     const meta = [wide ? floorName(d.floorId) : '', elf && d.data?.[elf.key], sf && d.data?.[sf.key], d.photoIds?.length ? `📷 ${d.photoIds.length}` : ''].filter(Boolean).join(' • ');
     const it = h(`<div class="ditem ${d.id === S.selectedId ? 'on' : ''}">
-      <span class="badge ${d.shape !== 'point' ? 'area' : ''}" style="background:${col};color:${textOn(col)}">${esc(d.no)}</span>
+      <span class="badge ${d.shape !== 'point' ? 'area' : ''} ${dups.has(normNo(d.no)) ? 'dup' : ''}" style="background:${col};color:${textOn(col)}" ${dups.has(normNo(d.no)) ? 'title="เลขซ้ำกับจุดอื่น"' : ''}>${esc(d.no)}</span>
       <div class="txt"><div class="t1">${esc(defectTitle(P(), d))}</div><div class="t2">${esc(meta || TYPE_LABELS[d.type])}</div></div></div>`);
     it.onclick = () => openItem(d);
     box.appendChild(it);
@@ -731,7 +796,8 @@ function renderTestList() {
   const box = $('#dlist');
   const all = scopeItems();
   const wide = listScope() === 'all';
-  $('#lcount').textContent = `${all.length} จุด${wide ? ` • ${new Set(all.map(d => d.floorId)).size} โมเดล` : ''}`;
+  const tdups = dupNumbers(S.tests.flatMap(st => Object.values(st.codes || {})));
+  $('#lcount').innerHTML = esc(`${all.length} จุด${wide ? ` • ${new Set(all.map(d => d.floorId)).size} โมเดล` : ''}`) + (tdups.size ? ` <span class="dupnote" title="${esc([...tdups].join(', '))}">• รหัสซ้ำ ${tdups.size}</span>` : '');
   const q = S.filter.trim().toLowerCase();
   const list = all.filter(d => !q || `${stationLabel(d)} ${Object.keys(d.tests || {}).map(id => typeDef(P(), id)?.short).join(' ')} ${d.element || ''} ${d.place || ''} ${wide ? floorName(d.floorId) : ''}`.toLowerCase().includes(q))
     .sort((a, b) => naturalCmp(a.code, b.code));
@@ -751,7 +817,7 @@ function renderTestList() {
     const meta = [wide ? floorName(d.floorId) : '', d.element, d.place, d.role === 'baseline' ? 'จุดอ้างอิง' : d.role === 'targeted' ? 'จุดเจาะจง' : ''].filter(Boolean).join(' • ');
     const it = h(`<div class="ditem ${d.id === S.selectedId ? 'on' : ''}">
       <span class="badge tbadge" style="background:${levelColor(lv)};color:${lv === 'none' ? 'var(--ink)' : '#fff'}">◆</span>
-      <div class="txt"><div class="t1">${esc(stationLabel(d))}${meta ? ` <span class="t2" style="font-weight:400">${esc(meta)}</span>` : ''}</div><div class="tchips">${stationChips(P(), d)}</div></div></div>`);
+      <div class="txt"><div class="t1">${esc(stationLabel(d))}${Object.values(d.codes || {}).some(c => tdups.has(normNo(c))) ? ' <span class="dupnote">รหัสซ้ำ</span>' : ''}${meta ? ` <span class="t2" style="font-weight:400">${esc(meta)}</span>` : ''}</div><div class="tchips">${stationChips(P(), d)}</div></div></div>`);
     it.onclick = () => openItem(d);
     box.appendChild(it);
   }
@@ -760,8 +826,6 @@ function renderTestList() {
   const on = $('.ditem.on', box);
   if (on) on.scrollIntoView({ block: 'nearest' });
 }
-
-// ===================================================================== tools
 
 // ===================================================================== tools
 function renderTools() {
@@ -773,6 +837,7 @@ function renderTools() {
     <button class="tool ${S.cut != null ? 'on' : ''}" id="tCut" title="ตัดโมเดลตามระดับความสูง เพื่อดูด้านใน / ทีละชั้น">${ICON.cut}<span>ตัดระดับ</span><kbd>X</kbd></button>
     <span class="cutbox" id="cutBox" style="${S.cut != null ? '' : 'display:none'}"><input type="range" id="cutR" step="0.05"><b id="cutV"></b></span>
     <button class="tool" id="tViews" title="มุมมองที่บันทึกไว้">${ICON.cam}<span>มุมมอง ▾</span></button>
+    ${ctPlaced() ? `<button class="tool ${ctShown() ? 'on' : ''}" id="tCt" title="แสดง/ซ่อนผิวระดับและเส้นชั้นความสูง (Contour) บนโมเดล · คลิกบนผิวเพื่ออ่านค่าระดับ"><span class="ct-ic">〰</span><span>Contour</span><kbd>G</kbd></button>` : ''}
     <button class="tool ${S.lowPower ? 'on' : ''}" id="tEco" title="ลดความละเอียดการแสดงผล ให้ลื่นขึ้นบนมือถือ/เครื่องที่สเปกไม่สูง">${ICON.eco}<span>โหมดประหยัด</span></button>`;
   const labels = `<button class="tool ${S.showLabels ? 'on' : ''}" id="tLabels" title="แสดง/ซ่อนเลขบนหมุด">${ICON.label}<span>${isTest() ? 'แสดงรหัส' : 'แสดงเลข'}</span><kbd>L</kbd></button>`;
   if (!canEdit()) {
@@ -805,6 +870,7 @@ function renderTools() {
   $('#zFit').onclick = () => S.viewer?.setView('iso');
   $('#tCut').onclick = toggleCut;
   $('#tEco').onclick = toggleEco;
+  if ($('#tCt')) $('#tCt').onclick = toggleCt;
   $('#tViews').onclick = (e) => viewsMenu(e.currentTarget);
   const r = $('#cutR');
   r.oninput = () => { S.cut = +r.value; S.viewer?.setCut(S.cut); $('#cutV').textContent = 'EL ' + elOf(S.cut).toFixed(2); renderPins(); };
@@ -867,6 +933,9 @@ function setTool(t) {
   if (isTest() && t !== 'select') t = 'point';
   cancelPending();
   if (S.align) endAlign();
+  if (S.ctRef) endCtRefs();
+  if (S.known) endKnownPlace();
+  S.relocate = null;
   S.tool = t;
   S.draft = null; S.viewer?.setDraft([]);
   renderTools();
@@ -878,6 +947,7 @@ function setTool(t) {
 function updateHint() {
   const hint = $('#cHint');
   if (!hint) return;
+  if (S.relocate) { showRelocateHint(); return; }
   if (!S.floors.length || S.tool === 'select') { hint.style.display = 'none'; return; }
   let t = TOOL_HINT[S.tool];
   if (isTest() && S.tool === 'point') {
@@ -949,7 +1019,7 @@ function showPickInfo(hit) {
   const f = modelOf(hit.modelId);
   const c = coordOf(f, hit.local);
   const m = hit.member;
-  el.innerHTML = `${m ? `<b>${esc(m.label || m.id)}</b>${m.mark && m.mark !== m.label ? ` • ${esc(m.mark)}` : ''}${m.prof ? ` • ${esc(m.prof)}` : ''}<br>` : ''}<span class="muted">${esc(f?.name || '')}</span> • ${fmtC(c)}`;
+  el.innerHTML = `${m ? `<b>${esc(m.label || m.id)}</b>${m.mark && m.mark !== m.label ? ` • ${esc(m.mark)}` : ''}${m.prof ? ` • ${esc(m.prof)}` : ''}<br>` : ''}<span class="muted">${esc(f?.name || '')}</span> • ${fmtC(c)}${ctLevelText(hit)}`;
   el.style.display = '';
   showPickInfo.t = setTimeout(() => { el.style.display = 'none'; }, 6000);
 }
@@ -959,6 +1029,9 @@ async function onCanvasClick(e) {
   if (S.pending && S.pending.shape !== 'point') return;
   const hit = S.viewer.pick(e.clientX, e.clientY);
   if (S.align) { if (hit) await alignClick(hit); return; }
+  if (S.relocate) { if (hit) await relocateTo(hit); return; }
+  if (S.ctRef) { if (hit) ctRefClick(hit); return; }
+  if (S.known) { if (hit) S.known.click(hit); return; }
   if (S.tool === 'select' || !canEdit()) {
     if (hit) showPickInfo(hit); else { showPickInfo(null); select(null); }
     return;
@@ -1014,14 +1087,85 @@ async function finishDraft(fromDbl = false) {
 
 async function onPinDrag(id, vi, hit, end) {
   const d = curItems().find(x => x.id === id);
-  if (!d || !hit) { if (end) renderPins(); return; }
+  if (!d || !hit) { if (end) { const o = S.dragOrig; S.dragOrig = null; S.dragging = false; if (d && o?.id === id) await moved(d, o); else renderPins(); } return; }
   if (hit.modelId !== d.floorId) return; // stays on its own model
+  if (!S.dragOrig || S.dragOrig.id !== id) S.dragOrig = { id, floorId: d.floorId, pts: d.pts.map(q => [...q]), member: d.member };
   S.dragging = !end;
   if (vi == null) { d.pts = [hit.local]; if (hit.member) d.member = hit.member; }
   else d.pts[vi] = hit.local;
   renderPins();
-  if (end) { S.dragging = false; if (!isTest()) autoSize(d); await db.put('defects', d); await touch(P()); renderRight(true); }
+  if (end) { S.dragging = false; if (!isTest()) autoSize(d); const o = S.dragOrig; S.dragOrig = null; await moved(d, o); }
 }
+
+// ---------------------------------------------------------------- move a placed pin
+// "ย้ายตำแหน่ง": click the new spot (any model) — areas/lines keep their shape, shifted so their centre lands there
+function startRelocate(d) {
+  if (!canEdit()) return;
+  if (S.tool !== 'select') setTool('select');
+  S.relocate = { id: d.id };
+  showRelocateHint();
+  toast(`คลิกตำแหน่งใหม่ของ${isTest() ? 'จุด ' + stationLabel(d) : 'จุดที่ ' + d.no} บนโมเดล (ย้ายไปโมเดลอื่นได้) • Esc เพื่อยกเลิก`, 'info', 4000);
+}
+function showRelocateHint() {
+  const hint = $('#cHint');
+  if (!hint) return;
+  if (!S.relocate) { updateHint(); return; }
+  const d = curItems().find(x => x.id === S.relocate.id);
+  hint.textContent = `✥ ย้ายตำแหน่ง${d ? (isTest() ? ' ' + stationLabel(d) : ' จุดที่ ' + d.no) : ''}: คลิกจุดใหม่บนผิวโมเดล  •  Esc ยกเลิก`;
+  hint.style.display = '';
+}
+function cancelRelocate() { S.relocate = null; updateHint(); }
+async function relocateTo(hit) {
+  const d = curItems().find(x => x.id === S.relocate?.id);
+  S.relocate = null;
+  if (!d) { updateHint(); return; }
+  const before = { id: d.id, floorId: d.floorId, pts: d.pts.map(q => [...q]), member: d.member, cam: d.cam };
+  if (d.shape === 'point' || d.layer === 'test') d.pts = [hit.local];
+  else {
+    // shift in world space, then express in the target model's frame
+    const w = d.pts.map(q => S.viewer.toWorld(d.floorId, q));
+    const c = new THREE.Vector3(); w.forEach(v => c.add(v)); c.multiplyScalar(1 / w.length);
+    const dv = hit.point.clone().sub(c);
+    d.pts = w.map(v => S.viewer.toLocal(hit.modelId, v.add(dv)));
+  }
+  d.floorId = hit.modelId;
+  if (hit.member) d.member = hit.member; else delete d.member;
+  delete d.cam; // a saved view would no longer show the pin
+  if (!isTest()) autoSize(d);
+  await moved(d, before);
+  updateHint();
+}
+// after any move: save, redraw and offer undo
+async function moved(d, before) {
+  await db.put('defects', d); await touch(P());
+  S.lastMove = before;
+  S.selectedId = d.id;
+  if (d.floorId !== S.floorId) selectFloor(d.floorId);
+  renderTabs(); renderList(); renderPins(); renderRight(true);
+  if (before) undoToast(d);
+}
+function undoToast(d) {
+  let wrap = $('#toasts');
+  if (!wrap) { wrap = h('<div id="toasts"></div>'); document.body.appendChild(wrap); }
+  const t = h(`<div class="toast ok has-action">ย้ายตำแหน่ง${isTest() ? ' ' + esc(stationLabel(d)) : 'จุดที่ ' + esc(d.no)} แล้ว <button class="btn sm" style="margin-left:8px">ย้อนกลับ</button></div>`);
+  wrap.appendChild(t);
+  $('button', t).onclick = async () => { t.remove(); await undoMove(); };
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, 6000);
+}
+async function undoMove() {
+  const m = S.lastMove; S.lastMove = null;
+  const d = m && curItems().find(x => x.id === m.id);
+  if (!d || !canEdit()) return;
+  d.pts = m.pts; d.floorId = m.floorId;
+  if (m.member) d.member = m.member; else delete d.member;
+  if (m.cam) d.cam = m.cam;
+  if (!isTest()) autoSize(d);
+  await db.put('defects', d); await touch(P());
+  if (d.floorId !== S.floorId) selectFloor(d.floorId);
+  renderTabs(); renderList(); renderPins(); renderRight(true);
+  toast('ย้อนกลับตำแหน่งเดิมแล้ว', 'ok');
+}
+
 
 function onKey(e) {
   if (!S || !document.body.contains($('#canvas'))) { document.removeEventListener('keydown', onKey); return; }
@@ -1035,6 +1179,9 @@ function onKey(e) {
   if (e.key === 'Escape') {
     if (typing) { document.activeElement.blur(); return; }
     if (S.align) { endAlign(); return; }
+    if (S.relocate) { cancelRelocate(); return; }
+    if (S.ctRef) { endCtRefs(); return; }
+    if (S.known) { endKnownPlace(); return; }
     if (S.draft) { S.draft = null; renderDraft(); updateHint(); return; }
     if (S.tool !== 'select') { setTool('select'); return; }
     select(null); return;
@@ -1047,6 +1194,7 @@ function onKey(e) {
   if (['1', '2', '3', '4'].includes(k)) { S.viewer?.setView(['iso', 'top', 'front', 'side'][+k - 1]); return; }
   if (k === 'l') { S.showLabels = !S.showLabels; renderTools(); renderPins(); return; }
   if (k === 'x') { toggleCut(); return; }
+  if (k === 'g' && ctPlaced()) { toggleCt(); return; }
   if (k === '[') { toggleLeft(); return; }
   if (e.key === 'PageUp') { e.preventDefault(); stepFloor(-1); return; }
   if (e.key === 'PageDown') { e.preventDefault(); stepFloor(1); return; }
@@ -1213,6 +1361,45 @@ async function snapshotFn(d, { w = 1400, h = 900, all = false } = {}) {
   return await S.viewer.snapshot({ cam, w, h, items });
 }
 
+// pictures for the Word/PDF report (report.js)
+const reportSnap = {
+  // whole model, only that model shown, given pins
+  model: async (floor, items, { w, h, markerScale = 1 }) => {
+    if (!S.viewer?.models.has(floor.id)) return null;
+    const box = S.viewer.modelBox(floor.id);
+    const cam = S.viewer.camFit(box, 'iso', w / h);
+    const list = items.map((it, i) => {
+      const d = it.d || {}; const col = it.color || '#64748b';
+      return { id: d.id || 'r' + i, floorId: floor.id, shape: d.shape === 'point' || !d.shape ? 'point' : d.shape, pts: d.pts, label: String(it.no ?? ''), color: col, textColor: textOn(col), kind: d.layer === 'test' || !d.id ? 'test' : 'defect' };
+    });
+    return S.viewer.snapshot({ cam, w, h, items: list, only: [floor.id], markerScale });
+  },
+  // centred on a set of pins (one heading or one point)
+  items: async (ds, { w, h }) => {
+    if (!S.viewer || !ds.length) return null;
+    const vis = ds.filter(d => S.viewer.models.has(d.floorId));
+    if (!vis.length) return null;
+    let cam = vis.length === 1 ? vis[0].cam : null;
+    if (!cam) {
+      const box = new THREE.Box3();
+      for (const d of vis) box.expandByPoint(S.viewer.toWorld(d.floorId, d.shape === 'point' || d.layer === 'test' ? d.pts[0] : centroid3(d.pts)));
+      const c = box.getCenter(new THREE.Vector3()), ext = box.getSize(new THREE.Vector3()).length();
+      const dir = S.viewer.camera.position.clone().sub(S.viewer.controls.target).normalize();
+      if (dir.y < 0.25) dir.y = 0.25;
+      cam = { p: c.clone().add(dir.normalize().multiplyScalar(Math.max(vis.length === 1 ? 6 : 8, ext * 1.4))).toArray(), t: c.toArray() };
+    }
+    return S.viewer.snapshot({ cam, w, h, items: vis.map(d => ({ ...viewItem(d), sel: true })) });
+  },
+  // place text: member and coordinates; measure = area (m²) / length (m) from the model
+  where: (d) => {
+    const f = modelOf(d.floorId);
+    if (!f) return {};
+    const m = d.member, ms = measureOf(f, d);
+    const c = coordOf(f, d.shape === 'point' || d.layer === 'test' ? d.pts[0] : centroid3(d.pts));
+    return { member: m ? [m.label || m.id, m.mark && m.mark !== m.label ? m.mark : '', m.prof].filter(Boolean).join(' • ') : '', coord: `พิกัด${d.shape === 'point' ? '' : 'กึ่งกลาง'} E ${c.e.toFixed(2)} N ${c.n.toFixed(2)} EL ${c.z.toFixed(2)} ม.`, measure: ms ? ms.v : null };
+  },
+};
+
 // ===================================================================== right panel
 const saveSel = debounce(async (d) => { if (!sync.canEdit()) return; await db.put('defects', d); touch(P()); }, 350);
 
@@ -1223,10 +1410,11 @@ function memberLine(d) {
   return `<div class="m3-info">
     ${m ? `<div><span>ชิ้นส่วนในโมเดล</span><b>${esc(m.label || m.id)}${m.mark && m.mark !== m.label ? ` • ${esc(m.mark)}` : ''}${m.prof ? ` • ${esc(m.prof)}` : ''}</b></div>` : ''}
     <div><span>พิกัด${d.shape === 'point' ? '' : ' (กึ่งกลาง)'}</span><b>${fmtC(coordOf(f, p))}</b></div>
-    <div class="m3-acts"><button class="btn sm ghost" id="rGo">🎯 ไปที่จุดนี้</button>${canEdit() ? `<button class="btn sm ghost" id="rCam" title="ใช้มุมกล้องปัจจุบันเป็นมุมมองของจุดนี้ (ใช้ตอนกดไปที่จุด และภาพในไฟล์ส่งออก)">📷 ${d.cam ? 'บันทึกมุมมองใหม่' : 'บันทึกมุมมองของจุดนี้'}</button>` : ''}</div></div>`;
+    <div class="m3-acts"><button class="btn sm ghost" id="rGo">🎯 ไปที่จุดนี้</button>${canEdit() ? `<button class="btn sm ghost" id="rCam" title="ใช้มุมกล้องปัจจุบันเป็นมุมมองของจุดนี้ (ใช้ตอนกดไปที่จุด และภาพในไฟล์ส่งออก)">📷 ${d.cam ? 'บันทึกมุมมองใหม่' : 'บันทึกมุมมองของจุดนี้'}</button>` : ''}${canEdit() ? '<button class="btn sm ghost" id="rRelocate" title="กดแล้วคลิกตำแหน่งใหม่บนโมเดล (ย้ายไปโมเดลอื่นได้) หรือลากหมุดด้วยเครื่องมือ เลือก/เลื่อน">✥ ย้ายตำแหน่ง</button>' : ''}</div></div>`;
 }
 function bindMemberLine(box, d) {
   $('#rGo', box).onclick = () => centerOn(d);
+  if ($('#rRelocate', box)) $('#rRelocate', box).onclick = () => startRelocate(d);
   if ($('#rCam', box)) $('#rCam', box).onclick = async () => { d.cam = S.viewer.getCam(); await db.put('defects', d); await touch(P()); toast('บันทึกมุมมองของจุดนี้แล้ว', 'ok'); renderRight(true); };
 }
 
@@ -1244,6 +1432,8 @@ function renderRight(keepScroll = false) {
       onDelete: (st) => deleteDefect(st),
       onClose: () => select(null),
       onCodeChange: () => { renderList(); renderPins(); updateHint(); },
+      onPhotos: () => { renderPhotos(d); renderList(); renderPins(); },
+      onContour: (st, id, mode) => openContourPin(st, id, mode),
     });
     const rb = $('.rbody', box);
     if (rb) { const ml = h(memberLine(d)); rb.prepend(ml); bindMemberLine(ml, d); }
@@ -1261,8 +1451,8 @@ function renderRight(keepScroll = false) {
   const el = h(`<div style="display:contents">
     <div class="rhead"><h4>รายละเอียดความเสียหาย</h4><button class="icon-btn" id="rClose" title="ปิด (Esc)">✕</button></div>
     <div class="rbody">
-      <div class="fld" id="noWrap"><span>ลำดับที่ ${auto ? '(รันอัตโนมัติ)' : ''}</span>
-        <div class="num-input"><input type="text" id="fNo" value="${esc(d.no)}" ${auto ? 'readonly' : ''}>
+      <div class="fld" id="noWrap"><span>ลำดับที่ ${auto ? '(รันอัตโนมัติ — แก้เลขได้)' : ''}</span>
+        <div class="num-input"><input type="text" id="fNo" value="${esc(d.no)}" ${canEdit() ? '' : 'readonly'}>
         <span class="hint">${esc(SHAPE_TXT[d.shape] || '')} • ${esc(floor?.name || '')}</span></div>
         <span class="err" id="noErr"></span></div>
       ${memberLine(d)}
@@ -1305,16 +1495,18 @@ function renderRight(keepScroll = false) {
   });
 
   const noIn = $('#fNo');
-  if (!auto) {
+  // duplicates are allowed (e.g. a replacement pin takes the number of a deleted one) — warned, not blocked
+  const noWarn = () => { const dup = isDuplicateNo(S.defects, d.no, d.id); $('#noErr').textContent = dup ? `เลข “${d.no}” ซ้ำกับจุดอื่น — บันทึกได้ แก้ภายหลังได้` : ''; $('#noErr').classList.toggle('warn', dup); };
+  if (canEdit()) {
     noIn.oninput = () => {
       const v = noIn.value.trim();
-      const err = !v ? 'กรุณาใส่เลขลำดับ' : isDuplicateNo(S.defects, v, d.id) ? `เลข “${v}” ซ้ำกับจุดอื่นแล้ว` : '';
-      $('#noErr').textContent = err;
-      $('#noWrap').classList.toggle('invalid', !!err);
-      if (!err) { d.no = v; saveSel(d); renderList(); renderPins(); updateHint(); }
+      if (!v) { $('#noErr').textContent = 'กรุณาใส่เลขลำดับ'; $('#noErr').classList.remove('warn'); $('#noWrap').classList.add('invalid'); return; }
+      $('#noWrap').classList.remove('invalid');
+      d.no = v; saveSel(d); renderList(); renderPins(); updateHint(); noWarn();
     };
-    noIn.onblur = () => { if ($('#noErr').textContent) { noIn.value = d.no; $('#noErr').textContent = ''; $('#noWrap').classList.remove('invalid'); } };
+    noIn.onblur = () => { if (!noIn.value.trim()) { noIn.value = d.no; $('#noWrap').classList.remove('invalid'); noWarn(); } };
   }
+  noWarn();
 
   renderFields($('#fields'), d, tpl);
   renderPhotos(d);
@@ -1463,3 +1655,265 @@ function lightbox(url) {
   lb.onclick = () => lb.remove();
   document.body.appendChild(lb);
 }
+
+// ===================================================================== contour (level-survey pins)
+const ctVal = (st) => st?.tests?.[CT_TEST];
+const ctPlaced = () => S.tests.some(st => ctVal(st)?.refs3?.length >= 2 && ctVal(st)?.data);
+const ctShown = () => localStorage.getItem('ir3_ct_model') !== '0';
+const ctCache = new Map(); // station id → { key, obj }
+function ctObj(st, v = ctVal(st)) {
+  const key = JSON.stringify([v?.data, v?.refs3, v?.exag]);
+  const c = ctCache.get(st.id);
+  if (c && c.key === key) return c.obj;
+  let obj = null; try { obj = contourObject(v); } catch (e) { console.warn(e); }
+  ctCache.set(st.id, { key, obj });
+  return obj;
+}
+function renderContour3d(preview = null) {
+  if (!S?.viewer) return;
+  const list = [];
+  if (ctShown() || preview) {
+    for (const st of S.tests) {
+      if (preview && preview.st.id === st.id) continue;
+      if (!ctShown() || !ctVal(st)?.data || !(ctVal(st).refs3?.length >= 2)) continue;
+      const o = ctObj(st); if (o) list.push({ modelId: st.floorId, obj: o });
+    }
+    if (preview?.obj) list.push({ modelId: preview.st.floorId, obj: preview.obj });
+  }
+  S.viewer.setOverlays(list);
+}
+function toggleCt() {
+  try { localStorage.setItem('ir3_ct_model', ctShown() ? '0' : '1'); } catch { /* */ }
+  renderTools(); renderContour3d();
+}
+async function saveCt(st, patch) {
+  const v = { ...(ctVal(st) || {}), ...patch };
+  if (v.data) v.sum = ctSummary(v);
+  v.at = Date.now();
+  st.tests[CT_TEST] = v; st.updatedAt = Date.now();
+  await db.put('defects', st); await touch(P());
+}
+// the contour map image is the pin's first photo (replaced on every save of the survey)
+async function ctImage(st) {
+  const v = ctVal(st);
+  let png = null;
+  try { png = await contourPng(v, st.codes?.[CT_TEST] || st.code); } catch (e) { console.warn(e); }
+  st.photoIds ||= [];
+  if (v.imgId) { st.photoIds = st.photoIds.filter(x => x !== v.imgId); try { forgetUrl(v.imgId); await db.delBlob(v.imgId); } catch { /* */ } delete v.imgId; }
+  if (png) { v.imgId = await db.putBlob(png); st.photoIds.unshift(v.imgId); }
+  await db.put('defects', st); await touch(P());
+}
+async function openContourPin(st, id, mode) {
+  if (mode === 'refs') { startCtRefs(st); return; }
+  const { openContourEditor } = await import('./contour-editor.js');
+  const label = st.codes?.[CT_TEST] || st.code;
+  openContourEditor({
+    floor: { id: st.id, name: `${modelOf(st.floorId)?.name || ''} · ${label}`, contour: ctVal(st) || {} }, projectName: P().name, editable: canEdit(),
+    onSave: async (data) => {
+      await saveCt(st, { data });
+      await ctImage(st);
+      renderContour3d(); renderTools(); renderList(); renderPins();
+      if (S.selectedId === st.id) renderRight(true);
+    },
+    onRefs: () => { $('.ct-ed')?.remove(); startCtRefs(st); },
+  });
+}
+
+// place on the model: pick 2–3 survey points and click where each one is on the model
+function startCtRefs(st) {
+  if (!canEdit()) return;
+  const v = ctVal(st);
+  if (!v?.data) { toast('ยังไม่มีข้อมูลสำรวจระดับ — กด “กรอก / แก้ข้อมูลสำรวจระดับ” ก่อน', 'error', 4500); return; }
+  const Sv = surveyOf(v);
+  const ids = [...Sv.coords.keys()];
+  if (ids.length < 2) { toast('ต้องมีจุดสำรวจที่มีพิกัดอย่างน้อย 2 จุด', 'error'); return; }
+  if (!Sv.T.length) { toast('ข้อมูลยังสร้างผิวระดับไม่ได้ (ต้องมีจุดที่มีทั้งพิกัดและค่าระดับอย่างน้อย 3 จุด)', 'error', 5000); return; }
+  endCtRefs(); setTool('select');
+  if (st.floorId !== S.floorId) selectFloor(st.floorId);
+  const P0 = (id) => Sv.coords.get(id);
+  let refs = [0, 1, 2].map(i => ({ id: v.refs3?.[i]?.id || '', p: v.refs3?.[i]?.p ? [...v.refs3[i].p] : null }));
+  if (!refs.some(r => r.id)) { // suggest three well-spread points
+    const a = ids.reduce((b, id) => (P0(id).x + P0(id).y < P0(b).x + P0(b).y ? id : b), ids[0]);
+    const d2 = (u, w) => (P0(u).x - P0(w).x) ** 2 + (P0(u).y - P0(w).y) ** 2;
+    const b = ids.reduce((m, id) => (d2(a, id) > d2(a, m) ? id : m), ids[0]);
+    const ar = (id) => Math.abs((P0(b).x - P0(a).x) * (P0(id).y - P0(a).y) - (P0(b).y - P0(a).y) * (P0(id).x - P0(a).x));
+    const cc = ids.length > 2 ? ids.filter(id => id !== a && id !== b).reduce((m, id) => (ar(id) > ar(m) ? id : m)) : '';
+    refs = [a, b, cc].map(id => ({ id, p: null }));
+  }
+  const COLORS = ['#e11d48', '#2563eb', '#0f766e'];
+  const label = st.codes?.[CT_TEST] || st.code;
+  const opt = (sel) => `<option value="">— เลือกจุด —</option>${ids.map(id => `<option value="${esc(id)}" ${id === sel ? 'selected' : ''}>${esc(id)} (E ${P0(id).x.toFixed(2)}, N ${P0(id).y.toFixed(2)})</option>`).join('')}`;
+  const bar = h(`<div class="ct3-bar" id="ct3Bar"><div class="ct3-h"><b>วาง Contour ${esc(label)} บนโมเดล</b><span class="muted">เลือกจุดสำรวจที่เห็นตำแหน่งชัด (มุมเสา มุมผนัง) แล้วคลิกตำแหน่งนั้นบนโมเดล · อย่างน้อย 2 จุด แนะนำ 3 จุด</span></div>
+    <div class="ct3-slots">${refs.map((r, i) => `<div class="ct3-slot" data-s="${i}"><b style="color:${COLORS[i]}">${i + 1}</b><select class="inp" data-id="${i}">${opt(r.id)}</select><button type="button" class="btn sm" data-pick="${i}"></button></div>`).join('')}</div>
+    <div class="ct3-row"><label>ขยายความต่างระดับ <select class="inp" id="ct3Ex">${[1, 10, 25, 50, 100].map(x => `<option value="${x}" ${(+v.exag || 1) === x ? 'selected' : ''}>×${x}</option>`).join('')}</select></label>
+      <span class="ct3-msg" id="ct3Msg"></span></div>
+    <div class="ct3-row end"><button class="btn sm ghost" id="ct3Clr">ล้างตำแหน่ง</button><span class="spacer"></span><button class="btn sm" id="ct3No">ยกเลิก</button><button class="btn sm primary" id="ct3Ok">บันทึก</button></div></div>`);
+  $('#canvas').appendChild(bar);
+  const R = S.ctRef = { st, refs, active: Math.max(0, refs.findIndex(r => r.id && !r.p)), bar, exag: +v.exag || 1 };
+  const filled = () => R.refs.filter(r => r.id && r.p);
+  const draw = () => {
+    R.refs.forEach((r, i) => { const b = $(`[data-pick="${i}"]`, bar); b.textContent = r.p ? '✓ คลิกใหม่' : 'คลิกบนโมเดล'; b.classList.toggle('primary', i === R.active); $(`[data-s="${i}"]`, bar).classList.toggle('on', i === R.active); });
+    S.viewer.setDraft(filled().map(r => S.viewer.toWorld(st.floorId, r.p)), { color: '#0f766e' });
+    const tmp = { ...v, refs3: filled(), exag: R.exag };
+    const F = fit3(tmp);
+    renderContour3d({ st, obj: F ? contourObject(tmp) : null });
+    const msg = $('#ct3Msg', bar);
+    if (!F) { msg.className = 'ct3-msg'; msg.innerHTML = `กำลังวางจุดที่ <b style="color:${COLORS[R.active]}">${R.active + 1}${R.refs[R.active].id ? ' (' + esc(R.refs[R.active].id) + ')' : ''}</b> — คลิกตำแหน่งบนโมเดล`; return; }
+    const bad = F.resid.some(r => r.d > 0.05) || F.scaleDev > 2 || (F.dyRes != null && F.dyRes > 0.05);
+    msg.className = 'ct3-msg' + (bad ? ' bad' : '');
+    msg.innerHTML = `หมุน ${F.rot.toFixed(1)}° · มาตราส่วนต่างจากโมเดล ${F.scaleDev.toFixed(1)}%${F.scaleDev > 2 ? ' (ควรใกล้ 0 — ตรวจจุดที่คลิก)' : ''}` +
+      (F.check ? ` · ค่าคลาดเคลื่อนแนวราบ ${F.resid.map(r => `${esc(r.id)} ${(r.d * 1000).toFixed(0)} มม.`).join(', ')}` : ' · วางจุดที่ 3 เพื่อตรวจความถูกต้อง') +
+      (F.dyRes != null ? ` · ต่างระดับระหว่างจุดอ้างอิง ±${(F.dyRes * 1000).toFixed(0)} มม.` : '');
+  };
+  $$('[data-id]', bar).forEach(s => s.onchange = () => { const i = +s.dataset.id; R.refs[i].id = s.value; R.refs[i].p = null; R.active = i; draw(); });
+  $$('[data-pick]', bar).forEach(b => b.onclick = () => { R.active = +b.dataset.pick; draw(); });
+  $('#ct3Ex', bar).onchange = (e) => { R.exag = +e.target.value; draw(); };
+  $('#ct3Clr', bar).onclick = () => { R.refs.forEach(r => { r.p = null; }); R.active = 0; draw(); };
+  $('#ct3No', bar).onclick = () => endCtRefs();
+  $('#ct3Ok', bar).onclick = async () => {
+    const pr = filled();
+    if (pr.length === 1) { toast('วางอย่างน้อย 2 จุด หรือกด “ล้างตำแหน่ง”', 'error'); return; }
+    if (new Set(pr.map(r => r.id)).size !== pr.length) { toast('เลือกจุดสำรวจซ้ำกัน', 'error'); return; }
+    if (pr.length >= 2 && !fit3({ ...v, refs3: pr })) { toast('จุดที่วางซ้อนกันหรืออยู่แนวเดียวกัน — เลือกจุดที่อยู่ห่างกัน', 'error'); return; }
+    await saveCt(st, { refs3: pr.map(r => ({ id: r.id, p: r.p.map(x => +x.toFixed(4)) })), exag: R.exag });
+    endCtRefs();
+    if (pr.length >= 2 && !ctShown()) toggleCt();
+    renderContour3d(); renderTools(); renderList(); renderPins(); if (S.selectedId === st.id) renderRight(true);
+    toast(pr.length >= 2 ? 'วาง Contour บนโมเดลแล้ว' : 'ล้างการวางบนโมเดลแล้ว', 'ok', 3500);
+  };
+  R.draw = draw;
+  draw();
+}
+function ctRefClick(hit) {
+  const R = S.ctRef, r = R.refs[R.active];
+  if (!r.id) { toast(`เลือกจุดสำรวจของจุดที่ ${R.active + 1} ก่อน`, 'error'); return; }
+  r.p = S.viewer.toLocal(R.st.floorId, hit.point);
+  const nx = R.refs.findIndex((x, i) => i !== R.active && x.id && !x.p);
+  if (nx >= 0) R.active = nx;
+  R.draw();
+}
+function endCtRefs() {
+  if (!S?.ctRef) return;
+  S.ctRef.bar?.remove(); S.ctRef = null;
+  S.viewer?.setDraft([]); renderContour3d();
+}
+// level read-out for a clicked point inside a placed survey area
+function ctLevelText(hit) {
+  for (const st of S.tests) {
+    const v = ctVal(st);
+    if (!v?.data || !(v.refs3?.length >= 2)) continue;
+    try {
+      const r = levelAt3(v, S.viewer.toLocal(st.floorId, hit.point));
+      if (r) return `<br><span style="color:#8b5a2b">〰 ${esc(st.codes?.[CT_TEST] || st.code)}: ระดับ ≈ ${sgn(r.z)} ม. · ความชัน ${r.slope.toFixed(1)}%</span>`;
+    } catch { /* */ }
+  }
+  return '';
+}
+
+// ===================================================================== several areas in one project
+// Each model can be one inspected area (e.g. floors 5–6 and floors 21–22 of a tower, surveyed separately).
+// "ทุกพื้นที่" shows every model where it sits in the building (name tag above each); "เฉพาะพื้นที่นี้" shows only the
+// current model. Models that do not overlap are placed with known coordinates (a grid crossing, a floor level).
+const soloKey = () => 'ir3_solo_' + P().id;
+const isSolo = () => S.floors.length > 1 && localStorage.getItem(soloKey()) === '1';
+function setSolo(on) {
+  try { localStorage.setItem(soloKey(), on ? '1' : '0'); } catch { /* */ }
+  applyVisibility();
+  renderTabs(); renderPins(); updateCutRange();
+  const f = curFloor();
+  if (on && f) fitModel(f); else S.viewer?.setView('iso');
+}
+function applyVisibility() { S.floors.forEach(f => { if (S.viewer?.models.has(f.id)) S.viewer.updateModel(viewRec(f)); }); renderModelLabels(); }
+function renderModelLabels() {
+  if (!S?.viewer) return;
+  const show = S.floors.length > 1 && !isSolo() && localStorage.getItem('ir3_mlabels') !== '0';
+  S.viewer.setModelLabels(show ? S.floors.filter(f => f.visible !== false).map(f => ({ id: f.id, text: `${f.name} · ${curItems().filter(d => d.floorId === f.id).length} จุด`, on: f.id === S.floorId })) : [],
+    (id) => selectFloor(id, true));
+}
+
+// place a model with known coordinates (project frame: E, N, EL in metres)
+function startKnownPlace(f) {
+  if (!canEdit()) return;
+  setTool('select'); endKnownPlace();
+  if (isSolo() || f.id !== S.floorId) { if (f.id !== S.floorId) selectFloor(f.id); }
+  const bar = h(`<div class="kc-bar kc-dlg" id="kcBar"><b>วางตำแหน่ง “${esc(f.name)}” ด้วยพิกัดที่ทราบ</b>
+    <div class="muted" style="font-size:12px;margin:2px 0 6px">คลิกจุดบนโมเดลที่รู้พิกัดจริง (จุดตัดเส้นกริด มุมเสา ผิวพื้นที่รู้ระดับ) แล้วแก้ช่องเป็นพิกัดจริง · ช่องที่ไม่เปลี่ยนให้คงค่าเดิม</div>
+    <div class="kc-pts">${[0, 1].map(i => `<div class="kc-pt" data-k="${i}"><div class="kc-row"><b class="kc-lb">${i ? 'B' : 'A'}</b><button type="button" class="btn sm" data-kpick="${i}">คลิกบนโมเดล</button>
+      <label>E<input class="inp" data-ke="${i}" inputmode="decimal" disabled></label><label>N<input class="inp" data-kn="${i}" inputmode="decimal" disabled></label><label>EL<input class="inp" data-kz="${i}" inputmode="decimal" disabled></label></div>
+      <div class="muted kc-cur" data-kcur="${i}">${i ? 'จุด B ไม่บังคับ — ใช้เมื่อต้องหมุนให้ตรงทิศ' : ''}</div></div>`).join('')}</div>
+    <div class="kc-msg" id="kcMsg"></div>
+    <div class="ct3-row end"><button class="btn sm ghost" id="kcReset" title="ล้างการเลื่อน/หมุนทั้งหมดของโมเดลนี้">คืนค่าตำแหน่งเดิมของไฟล์</button><span class="spacer"></span><button class="btn sm" id="kcNo">ยกเลิก</button><button class="btn sm primary" id="kcOk">ใช้ตำแหน่งนี้</button></div></div>`);
+  $('#canvas').appendChild(bar);
+  const K = S.known = { f, bar, active: 0, pts: [null, null] };
+  const num = (el) => { const v = parseFloat(String(el.value).replace(/,/g, '')); return isFinite(v) ? v : null; };
+  const draw = () => {
+    [0, 1].forEach(i => {
+      $(`[data-k="${i}"]`, bar).classList.toggle('on', i === K.active);
+      const p = K.pts[i];
+      $(`[data-kpick="${i}"]`, bar).textContent = p ? '✓ คลิกใหม่' : 'คลิกบนโมเดล';
+      $(`[data-kpick="${i}"]`, bar).classList.toggle('primary', i === K.active);
+      $(`[data-kcur="${i}"]`, bar).textContent = p ? `จุดที่คลิก ตอนนี้อยู่ที่ ${fmtC(p.cur)} — แก้เป็นพิกัดจริงของจุดนี้` : i ? 'จุด B ไม่บังคับ — ใช้เมื่อต้องหมุนให้ตรงทิศ' : '';
+      ['e', 'n', 'z'].forEach(k => { $(`[data-k${k}="${i}"]`, bar).disabled = !p; });
+    });
+    S.viewer.setDraft(K.pts.filter(Boolean).map(p => p.world), { color: '#1f3a5f' });
+    const r = solve(); const msg = $('#kcMsg', bar);
+    msg.className = 'kc-msg' + (r?.warn ? ' bad' : '');
+    msg.textContent = !r ? 'คลิกจุด A บนโมเดลก่อน' : r.text;
+  };
+  // world target from typed project coordinates
+  const target = (i) => { const p = K.pts[i]; if (!p) return null; const e = num($(`[data-ke="${i}"]`, bar)), n = num($(`[data-kn="${i}"]`, bar)), z = num($(`[data-kz="${i}"]`, bar)); if (e == null || n == null || z == null) return null; const b = baseShift(); return new THREE.Vector3(e - b[0], z - b[2], -(n - b[1])); };
+  const solve = () => {
+    const A = K.pts[0], tA = target(0);
+    if (!A || !tA) return null;
+    const tf = f.tf || { x: 0, y: 0, z: 0, rot: 0, s: 1 };
+    const B = K.pts[1], tB = target(1);
+    let theta = 0, txt = '', warn = false;
+    if (B && tB) {
+      const v1 = new THREE.Vector2(B.world.x - A.world.x, B.world.z - A.world.z), v2 = new THREE.Vector2(tB.x - tA.x, tB.z - tA.z);
+      if (v1.length() < 0.2 || v2.length() < 0.2) return { text: 'จุด A และ B ใกล้กันเกินไป — เลือกจุดที่ห่างกันมากขึ้น', warn: true };
+      theta = Math.atan2(-v2.y, v2.x) - Math.atan2(-v1.y, v1.x);
+      const dl = Math.abs(v2.length() - v1.length());
+      txt = ` · หมุน ${(theta * 180 / Math.PI).toFixed(2)}°`;
+      if (dl > 0.05) { txt += ` · ระยะ A–B ในโมเดลกับพิกัดที่กรอกต่างกัน ${(dl * 1000).toFixed(0)} มม. — ตรวจค่าที่กรอก`; warn = true; }
+    }
+    const pos = new THREE.Vector3(tf.x || 0, tf.y || 0, tf.z || 0).sub(A.world).applyAxisAngle(new THREE.Vector3(0, 1, 0), theta).add(tA);
+    if (B && tB) { // height: mean of both points
+      const bw = B.world.clone().sub(A.world).applyAxisAngle(new THREE.Vector3(0, 1, 0), theta).add(tA);
+      pos.y += ((tB.y - bw.y) - 0) / 2;
+    }
+    const d = pos.clone().sub(new THREE.Vector3(tf.x || 0, tf.y || 0, tf.z || 0));
+    return { tf: { x: +pos.x.toFixed(4), y: +pos.y.toFixed(4), z: +pos.z.toFixed(4), rot: +((tf.rot || 0) + theta * 180 / Math.PI).toFixed(4), s: tf.s || 1 },
+      text: `เลื่อน ตะวันออก ${d.x.toFixed(3)} · เหนือ ${(-d.z).toFixed(3)} · ขึ้น ${d.y.toFixed(3)} ม.${txt}`, warn };
+  };
+  K.click = (hit) => {
+    if (hit.modelId !== f.id) { toast(`คลิกบน “${f.name}”`, 'error'); return; }
+    const cur = coordOf(f, hit.local);
+    K.pts[K.active] = { world: hit.point.clone(), local: hit.local, cur };
+    const i = K.active;
+    $(`[data-ke="${i}"]`, bar).value = cur.e.toFixed(3); $(`[data-kn="${i}"]`, bar).value = cur.n.toFixed(3); $(`[data-kz="${i}"]`, bar).value = cur.z.toFixed(3);
+    if (i === 0 && !K.pts[1]) K.active = 1;
+    draw();
+    $(`[data-kz="${i}"]`, bar).focus();
+  };
+  $$('[data-kpick]', bar).forEach(b => b.onclick = () => { K.active = +b.dataset.kpick; draw(); });
+  $$('input', bar).forEach(i => i.oninput = draw);
+  $('#kcNo', bar).onclick = () => endKnownPlace();
+  $('#kcReset', bar).onclick = async () => {
+    if (!(await confirmBox(`คืนตำแหน่ง “${f.name}” เป็นตำแหน่งเดิมของไฟล์ (ล้างการเลื่อน/หมุนทั้งหมด)? หมุดบนโมเดลนี้จะเลื่อนตามไปด้วย`))) return;
+    f.tf = { x: 0, y: 0, z: 0, rot: 0, s: f.tf?.s || 1 }; await saveModel(f); S.viewer.updateModel(viewRec(f)); endKnownPlace(); afterPlace(f);
+  };
+  $('#kcOk', bar).onclick = async () => {
+    const r = solve();
+    if (!r?.tf) { toast('คลิกจุด A และกรอกพิกัดให้ครบก่อน', 'error'); return; }
+    f.tf = r.tf; await saveModel(f); S.viewer.updateModel(viewRec(f));
+    endKnownPlace(); afterPlace(f);
+    toast(`วางตำแหน่ง “${f.name}” แล้ว — ${r.text} (แก้ตัวเลขได้ที่ “หน่วย / แกนตั้ง / ตำแหน่ง”)`, 'ok', 6000);
+  };
+  draw();
+}
+function afterPlace(f) {
+  for (const d of [...S.defects].filter(x => x.floorId === f.id)) { if (autoSize(d)) db.put('defects', d); }
+  updateCutRange(); renderPins(); renderModelLabels(); renderRight(true);
+  if (isSolo()) fitModel(f); else S.viewer.setView('iso');
+}
+function endKnownPlace() { if (!S?.known) return; S.known.bar?.remove(); S.known = null; S.viewer?.setDraft([]); }

@@ -86,18 +86,26 @@ export function buildTestPanel(box, ctx) {
           <button class="icon-btn edit-only" data-rm title="ลบการทดสอบนี้ออกจากจุด">✕</button></div>
         <div class="err tcode-err"></div>
         ${t.locationFirst ? '<div class="hint" style="margin:-2px 0 6px">ปักตำแหน่งไว้ก่อน บันทึกค่าภายหลังได้</div>' : ''}
-        <div class="tfields"></div><div class="tres"></div></div>`);
+        <div class="tfields"></div>${t.contour ? `<div class="ts-open"><button class="btn sm primary" data-ct>〰 ${editable ? 'กรอก / แก้ข้อมูลสำรวจระดับ' : 'ดูข้อมูลสำรวจระดับ'}</button>${editable && v.data ? `<button class="btn sm" data-ctref>📍 ${v.refs3?.length >= 2 ? 'ปรับการวางบนโมเดล' : 'วางบนโมเดล'}</button>` : ''}<span class="hint">${v.data ? (v.refs3?.length >= 2 ? 'วางบนโมเดลแล้ว — เปิด/ปิดได้ที่ปุ่ม “Contour” บนแถบเครื่องมือ · แผนที่เส้นชั้นความสูงอยู่ในรูปแรกของจุด' : 'แผนที่เส้นชั้นความสูงอยู่ในรูปแรกของจุด · ถ้าต้องการให้แสดงบนโมเดล กด “วางบนโมเดล” (เลือกจุดสำรวจ 2–3 จุด)') : 'ยังไม่มีข้อมูล — ปักตำแหน่งไว้ก่อน แล้วเปิดกรอกข้อมูลภายหลังได้'}</span></div>` : ''}${t.tscm ? `<div class="ts-open"><button class="btn sm primary" data-ts>📐 เปิดระบบบันทึกพิกัด (กล้อง)</button><span class="hint">${v.at ? 'สรุปล่าสุด ' + esc(new Date(v.at).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' })) : 'ยังไม่ได้เปิด — ยิงค่าในระบบนั้น แล้วผลสรุปจะกลับมาที่การ์ดนี้'}</span></div>` : ''}<div class="tres"></div></div>`);
       const ci = $('.tcode', card);
       ci.oninput = () => {
         const val = ci.value.trim();
         const others = allCodes(ctx.stations.filter(s => s.id !== st.id)).concat(Object.entries(st.codes).filter(([k]) => k !== id).map(([, c]) => String(c).toLowerCase()));
-        const err = !val ? 'กรุณาใส่รหัส' : others.includes(val.toLowerCase()) ? `รหัส “${val}” ซ้ำกับจุดอื่นแล้ว` : '';
-        $('.tcode-err', card).textContent = err; ci.classList.toggle('bad', !!err);
+        // duplicates allowed (warned) — fix later or close gaps with "รันเลขใหม่"
+        const err = !val ? 'กรุณาใส่รหัส' : '';
+        const dup = !!val && others.includes(val.toLowerCase());
+        $('.tcode-err', card).textContent = err || (dup ? `รหัส “${val}” ซ้ำกับจุดอื่น — บันทึกได้ แก้ภายหลังได้` : ''); $('.tcode-err', card).classList.toggle('warn', !err && dup); ci.classList.toggle('bad', !!err);
         if (!err) { st.codes[id] = val; syncPrimary(); save(); ctx.onCodeChange(); }
       };
-      ci.onblur = () => { if ($('.tcode-err', card).textContent) { ci.value = st.codes[id] || ''; $('.tcode-err', card).textContent = ''; ci.classList.remove('bad'); } };
+      ci.onblur = () => { if (!ci.value.trim()) { ci.value = st.codes[id] || ''; $('.tcode-err', card).textContent = ''; ci.classList.remove('bad'); } };
       const fbox = $('.tfields', card);
       for (const f of t.fields) fbox.appendChild(fieldInput(f, v, () => { save(); refreshResults(); }, t));
+      if (t.contour) {
+        $('[data-ct]', card).onclick = () => ctx.onContour?.(st, id, 'edit');
+        if ($('[data-ctref]', card)) $('[data-ctref]', card).onclick = () => ctx.onContour?.(st, id, 'refs');
+      }
+      if (t.tscm) $('[data-ts]', card).onclick = () => import('./tscm.js').then(m => m.openTS({ project, station: st, typeId: id, kind: t.tscm, editable,
+        onSave: async (s) => { await ctx.onSave(s); }, onPhotos: () => { ctx.onPhotos && ctx.onPhotos(); drawCards(); } }));
       $('[data-rm]', card).onclick = async () => {
         const has = Object.values(v).some(x => x !== '' && x != null && !(Array.isArray(x) && !x.filter(y => y !== '').length));
         if (has && !(await confirmBox(`ลบการทดสอบ ${t.short} และค่าที่บันทึกไว้ออกจากจุดนี้?`, { ok: 'ลบ', danger: true }))) return;
@@ -264,6 +272,7 @@ export function testSettingsEditor(project, onSaved) {
     }
 
     // bands
+    if (!custom && t.critVer && ov.critVer !== t.critVer) { ov.bands = JSON.parse(JSON.stringify(t.bands || {})); ov.critVer = t.critVer; }
     const bandsSrc = custom ? (custom.bands ||= { default: [] }) : (ov.bands ||= JSON.parse(JSON.stringify(t.bands || {})));
     const variants = Object.keys(bandsSrc);
     if (variants.length || custom) {

@@ -114,6 +114,9 @@ const METRIC = {
   plumb: { label: 'ระยะเยื้องแนวดิ่ง', unit: 'มม.', dec: 1, get: (e, v) => num(v.offset) },
   crack: { label: 'ความกว้างรอยร้าวล่าสุด', unit: 'มม.', dec: 2 },
   loadtest: { label: 'การคืนตัว', unit: '%', dec: 1 },
+  tsCrack: { label: 'ความกว้างรอยร้าวสูงสุด (Total Station)', unit: 'มม.', dec: 2, get: (e, v) => num(v.sum?.maxW) },
+  tsBeam: { label: 'ค่าแอ่นตัวมากที่สุด (Total Station)', unit: 'มม.', dec: 1, get: (e, v) => (num(v.sum?.d) == null ? null : Math.abs(num(v.sum.d))) },
+  levelCt: { label: 'ผลต่างระดับในพื้นที่สำรวจ', unit: 'มม.', dec: 0, get: (e, v) => (v.sum?.zmax != null && v.sum?.zmin != null ? Math.round((v.sum.zmax - v.sum.zmin) * 1000) : null) },
 };
 // methods whose criteria bands are applied directly to the summarised value (so the average can be graded too)
 const BAND_ON_VALUE = new Set(['upv', 'rebound', 'halfcell', 'chloride']);

@@ -109,6 +109,7 @@ export class Viewer {
     outer.userData.modelId = rec.id;
     this.modelsRoot.add(outer);
     this.models.set(rec.id, { rec, outer, inner, obj });
+    (this.ovl || []).forEach(o => { if (o.modelId === rec.id) outer.add(o.obj); });
     obj.traverse(o => { if (o.isPoints) o.material.size = this.lowPower ? 1.5 : 2; });
     this.updateModel(rec);
   }
@@ -127,6 +128,27 @@ export class Viewer {
     this.request();
   }
   removeModel(id) { const m = this.models.get(id); if (!m) return; this.modelsRoot.remove(m.outer); this.models.delete(id); this.request(); }
+  // name tags above each visible model (several areas of one building) — list: [{ id, text, on }]
+  setModelLabels(list = [], onClick = null) {
+    (this.mlabEls || []).forEach(e => e.remove());
+    this.mlabEls = list.filter(l => this.models.has(l.id)).map(l => {
+      const el = document.createElement('div'); el.className = 'mlab3d' + (l.on ? ' on' : '');
+      el.innerHTML = `<span>${escHtml(l.text)}</span>`; el._mid = l.id;
+      const b = this.modelBox(l.id); el._w = b.isEmpty() ? null : new THREE.Vector3((b.min.x + b.max.x) / 2, b.max.y, (b.min.z + b.max.z) / 2);
+      el.addEventListener('pointerdown', (e) => e.stopPropagation());
+      el.addEventListener('click', (e) => { e.stopPropagation(); onClick?.(l.id); });
+      this.pinLayer.appendChild(el);
+      return el;
+    });
+    this.request();
+  }
+  // extra objects drawn in a model's own frame (contour surfaces…): not pickable, follow the model's alignment
+  setOverlays(list = []) {
+    (this.ovl || []).forEach(o => o.obj.parent?.remove(o.obj));
+    this.ovl = list.filter(o => this.models.has(o.modelId));
+    this.ovl.forEach(o => { o.obj.traverse(x => { x.userData.noPick = true; }); this.models.get(o.modelId).outer.add(o.obj); });
+    this.request();
+  }
   bounds(onlyVisible = true) {
     const b = new THREE.Box3();
     this.models.forEach(m => { if (!onlyVisible || m.outer.visible) b.expandByObject(m.outer); });
@@ -294,6 +316,14 @@ export class Viewer {
       el.classList.toggle('occ', !!el._occ);
     };
     this.pinEls.forEach(place);
+    (this.mlabEls || []).forEach(el => {
+      if (!el._w || !this.models.get(el._mid)?.outer.visible) { el.style.display = 'none'; return; }
+      v.copy(el._w).project(this.camera);
+      if (v.z > 1 || v.z < -1) { el.style.display = 'none'; return; }
+      const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h;
+      el.style.display = x < -40 || x > w + 40 || y > h + 10 ? 'none' : '';
+      el.style.transform = `translate(${Math.max(60, Math.min(w - 60, x))}px, ${Math.max(36, y)}px)`;
+    });
     this.pinLayer.querySelectorAll('.vx3d').forEach(place);
     this.draftEls?.forEach(place);
   }
@@ -337,8 +367,19 @@ export class Viewer {
   }
 
   // ------------------------------------------------------------ snapshot (for exports): renders a view with pins drawn on top
-  async snapshot({ cam = null, w = 1600, h = 1000, items = null } = {}) {
+  // camera that frames a box for a given picture aspect (no animation)
+  camFit(box, kind = 'iso', aspect = 1.5) {
+    const c = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3()).length() || 10;
+    const fov = this.camera.fov * Math.PI / 180, fit = (size / 2) / Math.tan(fov / 2) * (aspect < 1 ? 1.15 / aspect : 1.05);
+    const dir = { iso: [1, 0.8, 1.15], top: [0, 1, 0.0001], front: [0, 0.12, 1], side: [1, 0.12, 0] }[kind] || [1, 0.8, 1.15];
+    return { p: arr(c.clone().add(new THREE.Vector3(...dir).normalize().multiplyScalar(fit))), t: arr(c) };
+  }
+  modelBox(id) { const m = this.models.get(id); const b = new THREE.Box3(); if (m) { const v = m.outer.visible; m.outer.visible = true; b.expandByObject(m.inner); m.outer.visible = v; } return b; }
+  async snapshot({ cam = null, w = 1600, h = 1000, items = null, only = null, markerScale = 1 } = {}) {
     const oldCam = this.getCam(), r = this.renderer;
+    const vis = new Map(); if (only) this.models.forEach((m, id) => { vis.set(id, m.outer.visible); m.outer.visible = only.includes(id); });
+    const oldNear = this.camera.near, oldFar = this.camera.far;
+    if (cam) { const d = V3(cam.p).distanceTo(V3(cam.t)); this.camera.near = Math.max(0.01, d / 2000); this.camera.far = Math.max(oldFar, d * 20 + 100); }
     const oldSize = new THREE.Vector2(); r.getSize(oldSize); const oldPR = r.getPixelRatio();
     r.setPixelRatio(1); r.setSize(w, h, false);
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
@@ -354,7 +395,7 @@ export class Viewer {
       if (!it.pts?.length || !this.models.get(it.floorId)?.outer.visible) continue;
       v.copy(this.toWorld(it.floorId, it.shape === 'point' ? it.pts[0] : centroid3(it.pts))).project(this.camera);
       if (v.z > 1 || Math.abs(v.x) > 1.05 || Math.abs(v.y) > 1.05) continue;
-      const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h, fs = Math.round(h / 42);
+      const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h, fs = Math.round(Math.min(h, w * 0.75) / 42 * markerScale);
       k.font = `700 ${fs}px Sarabun, sans-serif`;
       const tw = Math.max(fs * 1.9, k.measureText(it.label).width + fs * 0.9), th = fs * 1.75;
       k.fillStyle = it.color; k.strokeStyle = it.sel ? '#1f3a5f' : '#fff'; k.lineWidth = it.sel ? 4 : 2.5;
@@ -362,6 +403,8 @@ export class Viewer {
       k.fillStyle = it.textColor || '#fff'; k.textAlign = 'center'; k.textBaseline = 'middle'; k.fillText(it.label, x, y + 1);
     }
     // restore
+    vis.forEach((v, id) => { this.models.get(id).outer.visible = v; });
+    this.camera.near = oldNear; this.camera.far = oldFar;
     r.setPixelRatio(oldPR); r.setSize(oldSize.x, oldSize.y, false);
     this.camera.aspect = oldSize.x / oldSize.y; this.camera.updateProjectionMatrix();
     this.setCam(oldCam, false);
