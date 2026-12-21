@@ -424,3 +424,14 @@ export async function openTS({ project, station: st, typeId, kind, editable, onS
 }
 
 if (outbox().length) startSender();
+
+// read a whole crack project of the camera system (for Inspect Recorder 3D's crack lines) → { path: doc }
+export async function fetchCrackProject(pid) {
+  const root = `projects/${pid}`;
+  const res = await api('listDocs', [0], [root], 30000);
+  const docs = {};
+  (res?.docs || []).forEach(d => { if (!d.deleted && d.json && (d.path === root || d.path.startsWith(root + '/'))) docs[d.path] = typeof d.json === 'string' ? JSON.parse(d.json) : d.json; });
+  if (!docs[root]) throw new Error('ระบบกล้องไม่ส่งข้อมูลโครงการนี้มา');
+  return docs;
+}
+export const TSCM_LINK = TSCM_URL;

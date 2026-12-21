@@ -13,6 +13,7 @@ import { FORMATS, ACCEPT, UNITS, detectFormat, storeFile, fileOf, parse, WARN_MB
 import './keypad.js';
 import { CT_TEST, contourObject, ctSummary, contourPng, surveyOf, fit3, levelAt3 } from './contour3d.js';
 import { sgn } from './topo.js';
+import * as TSC from './tscrack3d.js';
 
 const ICON = {
   select: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3l14 8-6 1.5L10 19z"/></svg>',
@@ -242,6 +243,7 @@ function renderShell() {
       ...importBatches().map(b => ({ label: `↶ ลบชุดที่นำเข้า “${b.name}” (${b.n} รายการ)`, fn: () => removeBatch(b) })),
       '-'] : []),
     { label: `👤 ชื่อผู้บันทึก: ${localStorage.getItem('ir3_user') || '(ยังไม่ได้ตั้ง)'}`, fn: async () => { const n = await promptBox('ชื่อผู้บันทึก', localStorage.getItem('ir3_user') || '', { label: 'ใช้แสดงในหน้าภาพรวมว่าใครบันทึกจุดไหน' }); if (n) { localStorage.setItem('ir3_user', n); toast('บันทึกชื่อแล้ว', 'ok'); } } },
+    { label: '📐 รอยร้าวจากระบบบันทึกพิกัด (Total Station) — วางบนโมเดล / สร้างเส้นรอยร้าว', fn: tscDialog },
     { label: '📐 เตรียมข้อมูลกล้องไว้ใช้หน้างาน (ใช้ได้แม้ไม่มีสัญญาณ)', fn: async () => { toast('กำลังดึงโปรแกรมและข้อมูลกล้อง…'); try { const m = await import('./tscm.js'); await m.prepare(P()); } catch (e) { toast('เตรียมไม่สำเร็จ: ' + e.message, 'error', 5000); } } },
     { label: '⤓ ส่งออกแพ็กข้อมูล / สำรอง (.zip)', fn: async () => { const { exportDialog } = await import('./export3d.js'); exportDialog(P().id, 'pack', snapshotFn); } },
   ]);
@@ -1024,6 +1026,7 @@ function setTool(t) {
   if (S.known) endKnownPlace();
   if (t !== 'select' && S.crackOnly) S.crackOnly = false;
   if (S.markAdd) endMarkAdd();
+  if (S.tscPlace) endTscPlace();
   S.relocate = null;
   S.tool = t;
   S.draft = null; S.viewer?.setDraft([]);
@@ -1129,6 +1132,7 @@ async function onCanvasClick(e) {
   if (S.ctRef) { if (hit) ctRefClick(hit); return; }
   if (S.known) { if (hit) S.known.click(hit); return; }
   if (S.markAdd) { if (hit) S.markAdd.click(hit); return; }
+  if (S.tscPlace) { if (hit) S.tscPlace.click(hit); return; }
   if (S.tool === 'select' || !canEdit()) {
     if (hit) showPickInfo(hit); else { showPickInfo(null); select(null); }
     return;
@@ -1280,6 +1284,7 @@ function onKey(e) {
     if (S.ctRef) { endCtRefs(); return; }
     if (S.known) { endKnownPlace(); return; }
     if (S.markAdd) { endMarkAdd(); return; }
+    if (S.tscPlace) { endTscPlace(); return; }
     if (S.draft) { S.draft = null; renderDraft(); updateHint(); return; }
     if (S.tool !== 'select') { setTool('select'); return; }
     select(null); return;
@@ -1779,7 +1784,214 @@ function renderContour3d(preview = null) {
     }
     if (preview?.obj) list.push({ modelId: preview.st.floorId, obj: preview.obj });
   }
+  list.push(...tscOverlays());
   S.viewer.setOverlays(list);
+}
+// ================================================================ crack lines from the Total Station crack system
+// project.tsc = { pid, name, at, how, docs, show, place: { [surfaceId]: { floorId, th, t, keys, q, nq, how, dl, at } } }
+const tscCache = { at: null, data: null };
+function tscData() {
+  const T = P().tsc; if (!T?.docs) return null;
+  if (tscCache.at === T.at && tscCache.data) return tscCache.data;
+  const { project, surfaces, setups } = TSC.splitDocs(T.docs, T.pid);
+  const set = project.settings || {};
+  const sols = {}; for (const s of surfaces) { try { sols[s.id] = TSC.solveSurface(s, setups, set); } catch (e) { sols[s.id] = { err: e.message }; } }
+  tscCache.at = T.at; tscCache.data = { project, surfaces, setups, sols };
+  return tscCache.data;
+}
+const tscShown = () => P()?.tsc?.show !== false;
+const tscObjCache = new Map();
+function tscOverlays() {
+  const T = P()?.tsc, D = T && tscData(); if (!D) return [];
+  const out = [];
+  const add = (sid, pl, preview) => {
+    const sol = D.sols[sid]; if (!sol || sol.err || !S.floors.some(f => f.id === pl.floorId)) return;
+    const key = `${T.at}|${sid}|${pl.th}|${pl.t}`;
+    let obj = !preview && tscObjCache.get(sid)?.key === key ? tscObjCache.get(sid).obj : null;
+    if (!obj) {
+      const f = TSC.mapper(pl), n = TSC.normalOnModel(sol, pl), off = (p) => { const q = f(p); return [q[0] + n[0] * 0.004, q[1] + n[1] * 0.004, q[2] + n[2] * 0.004]; };
+      const items = [];
+      for (const L of Object.values(sol.lines)) for (const pts of TSC.polylines(L)) items.push({ pts: pts.map(off), outline: L.type === 'outline' });
+      obj = TSC.crackObject(items);
+      if (!preview) tscObjCache.set(sid, { key, obj });
+    }
+    out.push({ modelId: pl.floorId, obj });
+  };
+  if (tscShown() && !S.crackOnly) for (const [sid, pl] of Object.entries(T.place || {})) if (!(S.tscPlace?.sid === sid)) add(sid, pl);
+  if (S.tscPlace?.preview) add(S.tscPlace.sid, S.tscPlace.preview, true);
+  return out;
+}
+async function tscSave(patch) {
+  const p = P(); p.tsc = { ...(p.tsc || {}), ...patch }; await touch(p);
+}
+async function tscLoad(how) {
+  const p = P();
+  try {
+    let pid, docs, name;
+    if (how === 'file') {
+      const [file] = await pickFiles({ accept: '.json' }); if (!file) return false;
+      ({ pid, docs } = TSC.readBackup(JSON.parse(await file.text())));
+    } else {
+      pid = p.tsc?.pid || (await promptBox('รหัสโครงการในระบบบันทึกพิกัด', '', { label: 'เช่น Pagvg9xgwv7 (ดูได้จากไฟล์สำรองของระบบกล้อง)' }))?.trim();
+      if (!pid) return false;
+      toast('กำลังดึงค่าจากระบบกล้อง…');
+      const m = await import('./tscm.js');
+      docs = await m.fetchCrackProject(pid);
+    }
+    docs = TSC.slimDocs(docs, pid);
+    name = docs[`projects/${pid}`]?.name || pid;
+    if (p.tsc?.pid && p.tsc.pid !== pid && !(await confirmBox(`ข้อมูลนี้เป็นของโครงการ “${name}” ในระบบกล้อง ไม่ใช่ “${p.tsc.name}” ที่ใช้อยู่ — ใช้แทนของเดิม? (ตำแหน่งที่วางไว้จะถูกล้าง)`))) return false;
+    const place = p.tsc?.pid === pid ? (p.tsc.place || {}) : {};
+    await tscSave({ pid, name, docs, at: Date.now(), how: how === 'file' ? 'ไฟล์สำรอง' : 'ระบบกล้องโดยตรง', place });
+    renderContour3d();
+    const D = tscData();
+    toast(`โหลดข้อมูลกล้อง “${name}” แล้ว — ${D.surfaces.length} พื้นผิว`, 'ok');
+    return true;
+  } catch (e) {
+    console.warn(e);
+    toast(how === 'file' ? 'อ่านไฟล์ไม่ได้: ' + e.message : `ดึงจากระบบกล้องไม่ได้ (${e.message}) — ส่งออกไฟล์สำรองจากระบบกล้อง แล้วใช้ “นำเข้าไฟล์สำรอง” แทน`, 'error', 8000);
+    return false;
+  }
+}
+function tscDialog() {
+  const body = h('<div class="tsc-dlg"></div>');
+  const m = modal({ title: '📐 รอยร้าวจากระบบบันทึกพิกัด (Total Station)', body, wide: true, actions: [{ label: 'ปิด' }] });
+  const draw = () => {
+    const T = P().tsc, D = tscData(), ed = canEdit();
+    if (!D) {
+      body.innerHTML = `<p style="margin:0 0 8px">ดึงค่ากล้องจากระบบบันทึกพิกัดรอยร้าวมาคำนวณ แล้ววางแต่ละพื้นผิวลงบนโมเดล · ค่าที่อ่านจากกล้องยังแก้ที่ระบบกล้องเหมือนเดิม แล้วกลับมากด “ดึงค่าใหม่”</p>
+        ${ed ? `<div class="ct3-row"><button class="btn primary" data-a="file">นำเข้าไฟล์สำรองจากระบบกล้อง (.json)</button><button class="btn" data-a="live">ดึงจากระบบกล้องด้วยรหัสโครงการ</button></div>
+        <p class="hint">ไฟล์สำรอง: ในระบบบันทึกพิกัดรอยร้าว กดปุ่ม “สำรอง/นำเข้า” → ส่งออก</p>` : '<p class="hint">ต้องเข้าสู่ระบบด้วยรหัสแก้ไข</p>'}`;
+    } else {
+      const placed = Object.keys(T.place || {}).filter(sid => D.sols[sid] && !D.sols[sid].err);
+      const rows = D.surfaces.map(s => {
+        const sol = D.sols[s.id], pl = T.place?.[s.id], L = Object.values(sol.lines || {});
+        const nc = L.filter(x => x.type !== 'outline').length, no = L.filter(x => x.type === 'outline').length;
+        const qc = sol.err ? `<span class="bad">${esc(sol.err)}</span>` : `ระนาบ ±${sol.rms != null ? (sol.rms * 1000).toFixed(1) : '–'} มม.${sol.notes?.length ? ` · <span class="bad">${esc(sol.notes.join(' · '))}</span>` : ''}`;
+        const fl = pl && S.floors.find(f => f.id === pl.floorId);
+        return `<tr><td><b>${esc(s.name)}</b>${s.desc ? `<div class="muted">${esc(s.desc)}</div>` : ''}</td><td>${nc} เส้น${no ? ` · มุม/ขอบ ${no}` : ''}</td><td class="muted">${qc}</td>
+          <td>${pl ? `✓ ${esc(fl?.name || 'โมเดลถูกลบ')}<div class="muted">${esc(pl.how || '')}${pl.dl > 0.02 ? ` · <span class="bad">ระยะต่าง ${(pl.dl * 1000).toFixed(0)} มม.</span>` : ''}</div>` : '<span class="muted">ยังไม่วาง</span>'}</td>
+          <td style="white-space:nowrap">${ed && !sol.err ? `<button class="btn sm" data-place="${s.id}">${pl ? 'วางใหม่' : 'วางบนโมเดล'}</button>${pl ? `<button class="icon-btn" data-clear="${s.id}" title="ล้างตำแหน่ง">✕</button>` : ''}` : ''}</td></tr>`;
+      }).join('');
+      const gen = S.defects.filter(d => d.tsc?.pid === T.pid).length;
+      body.innerHTML = `<div class="tsc-src"><div><b>${esc(T.name)}</b> <span class="muted">· ข้อมูล ณ ${new Date(T.at).toLocaleString('th-TH')} จาก${esc(T.how || '')}</span></div>
+        <div class="ct3-row">${ed ? `<button class="btn sm" data-a="live">⟳ ดึงค่าใหม่จากระบบกล้อง</button><button class="btn sm ghost" data-a="file">นำเข้าไฟล์สำรอง</button>` : ''}<a class="btn sm ghost" href="${esc((window.__tscmLink || ''))}" target="_blank" rel="noopener" data-a="open">↗ เปิดระบบกล้องเพื่อแก้ค่า</a>
+        <label class="ck"><input type="checkbox" data-a="show" ${tscShown() ? 'checked' : ''}><span>แสดงบนโมเดล</span></label></div></div>
+        <div class="tsc-tbl"><table><thead><tr><th>พื้นผิว</th><th>รอยร้าว</th><th>ตรวจค่า</th><th>ตำแหน่งบนโมเดล</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="hint" style="margin:6px 0">วางพื้นผิวแรกด้วยจุดมุม/ขอบที่รู้ตำแหน่งบนโมเดล · พื้นผิวที่ยิงจุดอ้างอิงร่วมกับพื้นผิวที่วางแล้ว (เช่น MR1/MR2 = R1/R2) แอปจะหาจุดเชื่อมให้เอง</p>
+        ${ed ? `<div class="ct3-row"><button class="btn primary" data-a="gen" ${placed.length ? '' : 'disabled'}>สร้าง / อัปเดตเส้นรอยร้าวในโหมดความเสียหาย (${placed.length} พื้นผิวที่วางแล้ว)</button>${gen ? `<span class="muted">มีเส้นที่สร้างไว้แล้ว ${gen} รายการ — ข้อมูลที่กรอกเพิ่มในรายการเดิมจะไม่หาย</span>` : ''}</div>` : ''}`;
+    }
+    $$('[data-a="file"]', body).forEach(b => b.onclick = async () => { if (await tscLoad('file')) draw(); });
+    $$('[data-a="live"]', body).forEach(b => b.onclick = async () => { if (await tscLoad('live')) draw(); });
+    const op = $('[data-a="open"]', body); if (op) op.onclick = async (e) => { e.preventDefault(); const mm = await import('./tscm.js'); window.open(mm.TSCM_LINK, '_blank', 'noopener'); };
+    const sh = $('[data-a="show"]', body); if (sh) sh.onchange = async () => { await tscSave({ show: sh.checked }); renderContour3d(); };
+    $$('[data-place]', body).forEach(b => b.onclick = () => { m.close(); startTscPlace(b.dataset.place); });
+    $$('[data-clear]', body).forEach(b => b.onclick = async () => { const pl = { ...(P().tsc.place || {}) }; delete pl[b.dataset.clear]; await tscSave({ place: pl }); renderContour3d(); draw(); });
+    const g = $('[data-a="gen"]', body); if (g) g.onclick = async () => { await tscGenerate(); draw(); };
+  };
+  draw();
+}
+function startTscPlace(sid) {
+  if (!canEdit()) return;
+  const D = tscData(), T = P().tsc, surf = D.surfaces.find(s => s.id === sid), sol = D.sols[sid];
+  if (!surf || !sol || sol.err) return;
+  setTool('select'); endKnownPlace(); endMarkAdd(); endTscPlace();
+  const anchors = TSC.anchorsOf(sol).sort((a, b) => (b.outline ? 1 : 0) - (a.outline ? 1 : 0));
+  const outl = anchors.filter(a => a.outline);
+  const def = outl.length >= 2 ? [outl[0].key, outl[1].key] : ['r:' + surf.originRef, 'r:' + surf.axisRef];
+  // link points shared with surfaces already placed
+  const others = Object.entries(T.place || {}).filter(([s]) => s !== sid && D.sols[s] && !D.sols[s].err).map(([s, pl]) => ({ sid: s, name: D.surfaces.find(x => x.id === s)?.name, sol: D.sols[s], pl }));
+  const links = TSC.suggestLinks(sol, others);
+  const K = S.tscPlace = { sid, slots: [{ key: def[0] }, { key: def[1] }], active: 0, nq: null, floorId: null };
+  const opts = (sel) => anchors.map(a => `<option value="${esc(a.key)}" ${a.key === sel ? 'selected' : ''}>${esc(a.label)}</option>`).join('');
+  const bar = h(`<div class="kc-bar" id="tscBar"><b>วาง “${esc(surf.name)}” บนโมเดล</b>
+    <div class="hint" style="margin:4px 0">เลือกจุดจากค่ากล้อง 2 จุด แล้วคลิกตำแหน่งเดียวกันบนโมเดล (คลิกบนผิวผนัง/พื้นตรงจุดนั้น)</div>
+    ${links.length ? `<div class="tsc-link">พบจุดเชื่อม: <b>${esc(links[0].labels[0])}/${esc(links[0].labels[1])}</b> = ${esc(links[0].labels[2])}/${esc(links[0].labels[3])} ของ “${esc(links[0].name)}” (ต่าง ${(links[0].err * 1000).toFixed(1)} มม.) <button class="btn sm primary" id="tscUseLink">ใช้จุดเชื่อมนี้</button></div>` : ''}
+    ${[0, 1].map(i => `<div class="kc-row" data-slot="${i}"><b>${i ? 'B' : 'A'}</b><select class="inp" data-ts="${i}">${opts(K.slots[i].key)}</select><button class="btn sm" data-tp="${i}"></button></div>`).join('')}
+    <div class="kc-msg" id="tscMsg"></div>
+    <div class="ct3-row" style="margin-top:6px"><button class="btn sm primary" id="tscOk">บันทึกตำแหน่ง</button><button class="btn sm" id="tscNo">ยกเลิก</button></div></div>`);
+  $('#canvas').appendChild(bar); K.bar = bar;
+  const anchor = (k) => anchors.find(a => a.key === k);
+  const solve = () => {
+    const s = K.slots; if (!(s[0].q && s[1].q)) return null;
+    const r = TSC.solvePlace([{ p: anchor(s[0].key).p, q: s[0].q }, { p: anchor(s[1].key).p, q: s[1].q }], sol.n, K.nq);
+    if (r.err) return r;
+    return { ...r, floorId: K.floorId, keys: s.map(x => x.key), q: s.map(x => x.q), nq: K.nq, at: Date.now() };
+  };
+  const draw = () => {
+    $$('[data-tp]', bar).forEach(b => { const i = +b.dataset.tp, sl = K.slots[i]; b.textContent = sl.q ? (sl.from ? `✓ ${sl.from}` : '✓ คลิกแล้ว (คลิกใหม่เพื่อแก้)') : (K.active === i ? '👆 คลิกบนโมเดล…' : 'คลิกตำแหน่งบนโมเดล'); b.classList.toggle('primary', K.active === i && !sl.q); });
+    const r = solve(), msg = $('#tscMsg', bar);
+    K.preview = r && !r.err ? r : null;
+    msg.className = 'kc-msg' + (r?.err || r?.dl > 0.02 ? ' bad' : '');
+    msg.textContent = !r ? 'ยังเลือกตำแหน่งไม่ครบ 2 จุด' : r.err ? r.err : `วางด้วย${r.how} · ระยะ A–B ในค่ากล้องกับบนโมเดลต่างกัน ${(r.dl * 1000).toFixed(0)} มม.${r.dl > 0.02 ? ' — ตรวจว่าเลือกจุดตรงกันหรือไม่' : ''}`;
+    renderContour3d();
+  };
+  $$('[data-ts]', bar).forEach(s => s.onchange = () => { const i = +s.dataset.ts; K.slots[i] = { key: s.value }; K.active = i; draw(); });
+  $$('[data-tp]', bar).forEach(b => b.onclick = () => { K.active = +b.dataset.tp; draw(); });
+  const ul = $('#tscUseLink', bar);
+  if (ul) ul.onclick = () => {
+    const L = links[0], o = others.find(x => x.sid === L.sid), f = TSC.mapper(o.pl);
+    K.slots = [0, 1].map(i => ({ key: 'r:' + L.mine[i], q: f(o.sol.refs[L.theirs[i]].p), from: `${L.labels[2 + i]} ของ ${o.name}` }));
+    K.nq = TSC.normalOnModel(o.sol, o.pl); K.floorId = o.pl.floorId;
+    $$('[data-ts]', bar).forEach((s, i) => { s.value = K.slots[i].key; });
+    draw();
+  };
+  K.click = (hit) => {
+    if (K.floorId && hit.modelId !== K.floorId && (K.slots[0].q || K.slots[1].q)) { toast('คลิกบนโมเดลเดียวกับจุดแรก', 'error'); return; }
+    K.floorId = hit.modelId;
+    const i = K.active;
+    K.slots[i] = { key: K.slots[i].key, q: hit.local.map(v => +(+v).toFixed(4)) };
+    if (hit.normal) { const a = S.viewer.toLocal(hit.modelId, hit.point), b = S.viewer.toLocal(hit.modelId, hit.point.clone().add(hit.normal)); K.nq = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]; }
+    if (i === 0 && !K.slots[1].q) K.active = 1;
+    draw();
+  };
+  $('#tscNo', bar).onclick = endTscPlace;
+  $('#tscOk', bar).onclick = async () => {
+    const r = solve(); if (!r || r.err) { toast(r?.err || 'เลือกตำแหน่งให้ครบ 2 จุดก่อน', 'error'); return; }
+    await tscSave({ place: { ...(P().tsc.place || {}), [sid]: r } });
+    endTscPlace(); renderContour3d();
+    toast(`วาง “${surf.name}” แล้ว — กด ⋯ → รอยร้าวจากระบบบันทึกพิกัด เพื่อวางพื้นผิวถัดไปหรือสร้างเส้นรอยร้าว`, 'ok', 6000);
+  };
+  draw();
+}
+function endTscPlace() { if (!S?.tscPlace) return; S.tscPlace.bar?.remove(); S.tscPlace = null; renderContour3d(); }
+async function tscGenerate() {
+  const T = P().tsc, D = tscData(), p = P(); if (!D) return;
+  const createdBy = await whoAmI();
+  const elOf = { wall: 'ผนัง', floor: 'พื้น', ceiling: 'ท้องพื้น' };
+  const want = new Map();
+  for (const [sid, pl] of Object.entries(T.place || {})) {
+    const sol = D.sols[sid], surf = D.surfaces.find(s => s.id === sid);
+    if (!sol || sol.err || !surf || !S.floors.some(f => f.id === pl.floorId)) continue;
+    const f = TSC.mapper(pl), n = TSC.normalOnModel(sol, pl), off = (q) => { const r = f(q); return r.map((v, i) => +(v + n[i] * 0.003).toFixed(4)); };
+    for (const [name, L] of Object.entries(sol.lines)) {
+      if (L.type === 'outline') continue;
+      const ws = L.pts.map(x => parseFloat(x.w)).filter(isFinite);
+      TSC.polylines(L).forEach((poly, k) => want.set(`${sid}|${name}|${k}`, { sid, name, k, surf, floorId: pl.floorId, pts: poly.map(off), maxW: ws.length ? Math.max(...ws) : null, note: L.note }));
+    }
+  }
+  let nNew = 0, nUpd = 0, nDel = 0, nKeep = 0;
+  for (const [key, w] of want) {
+    const remark = `รอยร้าว ${w.name}${w.k ? ' (แนวแยก)' : ''} · ${w.surf.name}${w.maxW != null ? ` · กว้างสุด ${w.maxW} มม.` : ''}${w.note ? ` · ${w.note}` : ''} — ตำแหน่งจากระบบบันทึกพิกัดรอยร้าว (Total Station)`;
+    const d = S.defects.find(x => x.tsc?.pid === T.pid && x.tsc.key === key);
+    if (d) {
+      d.pts = w.pts; d.floorId = w.floorId; d.tsc = { ...d.tsc, at: T.at };
+      autoSize(d); await db.put('defects', d); nUpd++;
+    } else {
+      const nd = { id: uid(), projectId: p.id, floorId: w.floorId, no: suggestNo(p, S.defects), shape: 'line', pts: w.pts, type: 'structural',
+        data: { element: elOf[w.surf.type] || 'ผนัง', title: 'คอนกรีตแตกร้าว', zone: ['ภายในอาคาร'], remark }, photoIds: [], createdAt: Date.now(), createdBy,
+        tsc: { pid: T.pid, key, at: T.at } };
+      if (!p.templates?.structural) nd.type = p.defaultType || 'structural';
+      autoSize(nd); await db.put('defects', nd); S.defects.push(nd); nNew++;
+    }
+  }
+  for (const d of [...S.defects]) {
+    if (d.tsc?.pid !== T.pid || want.has(d.tsc.key)) continue;
+    if ((d.photoIds || []).length) { nKeep++; continue; }
+    await db.del('defects', d.id); S.defects = S.defects.filter(x => x !== d); nDel++;
+  }
+  await touch(p); renderTabs(); renderList(); renderPins(); renderRight();
+  toast(`เส้นรอยร้าว: ใหม่ ${nNew} · อัปเดตตำแหน่ง ${nUpd}${nDel ? ` · ลบ ${nDel} (เส้นไม่มีในค่ากล้องแล้ว)` : ''}${nKeep ? ` · คงไว้ ${nKeep} (มีรูปแนบ — ตรวจและลบเอง)` : ''}`, 'ok', 7000);
 }
 function toggleCt() {
   try { localStorage.setItem('ir3_ct_model', ctShown() ? '0' : '1'); } catch { /* */ }
