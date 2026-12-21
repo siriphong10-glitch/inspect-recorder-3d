@@ -728,3 +728,25 @@ body:has(.ws) { overflow: hidden; }
 #tscBar .tsc-xyz { font-size: 12px; }
 #tscBar .tsc-xyz input { width: 74px; flex: 0 0 74px; }
 #tscBar .tsc-xyz select { flex: 0 1 auto; }
+
+/* surface picture for placing camera points on the model */
+.tsc-panel { position: absolute; right: 10px; top: 10px; z-index: 30; width: min(480px, calc(100% - 20px)); max-height: calc(100% - 20px); overflow: auto; background: #fff; border: 1px solid var(--line, #d0d7e2); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.18); padding: 10px 12px; font-size: 13px; }
+.tsc-head { display: flex; gap: 8px; align-items: baseline; }
+.tsc-head .muted { flex: 1; font-size: 12px; }
+.tsc-svg { border: 1px solid #e2e8f0; border-radius: 8px; background: #fbfcfe; margin: 6px 0; padding: 4px; }
+.ws-canvas .tsc-svg svg, .tsc-svg svg { position: static; inset: auto; display: block; width: 100%; height: auto; overflow: hidden; }
+.tsc-svg .g { stroke: #e2e8f0; stroke-width: .6; } .tsc-svg .g1 { stroke: #cbd5e1; }
+.tsc-svg .ln { font: 700 10px Sarabun, sans-serif; }
+.tsc-svg .pl { font: 600 9.5px Sarabun, sans-serif; fill: #334155; pointer-events: none; }
+.tsc-svg .pt { cursor: pointer; } .tsc-svg .hit { fill: transparent; }
+.tsc-svg .pt:hover .hit { fill: rgba(37,99,235,.15); }
+.tsc-svg .pr { fill: #2563eb; stroke: #fff; stroke-width: 1; } .tsc-svg .po { fill: #f59e0b; stroke: #fff; stroke-width: 1; } .tsc-svg .pc { fill: #0f172a; }
+.tsc-svg .ring { fill: none; stroke: #16a34a; stroke-width: 2.5; } .tsc-svg .ab { font: 800 11px Sarabun, sans-serif; fill: #16a34a; }
+.tsc-scale { font-size: 11px; text-align: right; }
+.tsc-slot { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 5px 6px; border-radius: 8px; margin: 3px 0; border: 1px solid transparent; }
+.tsc-slot.act { border-color: #93c5fd; background: #eff6ff; }
+.tsc-slot .tsc-ab { width: 20px; height: 20px; border-radius: 50%; background: #16a34a; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; }
+.tsc-slot .tsc-pn { flex: 1; min-width: 140px; }
+.tsc-slot select { flex: 1 1 100%; font-size: 12px; }
+.tsc-more summary { cursor: pointer; font-size: 12px; color: #475569; margin: 4px 0; }
+#tscBar .tsc-xyz { font-size: 12px; } #tscBar .tsc-xyz input { width: 74px; flex: 0 0 74px; }

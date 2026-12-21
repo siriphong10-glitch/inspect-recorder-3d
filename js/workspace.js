@@ -1871,7 +1871,7 @@ function tscDialog() {
         const fl = pl && S.floors.find(f => f.id === pl.floorId);
         return `<tr><td><b>${esc(s.name)}</b>${s.desc ? `<div class="muted">${esc(s.desc)}</div>` : ''}</td><td>${nc} เส้น${no ? ` · มุม/ขอบ ${no}` : ''}</td><td class="muted">${qc}</td>
           <td>${pl ? `✓ ${esc(fl?.name || 'โมเดลถูกลบ')}<div class="muted">${esc(pl.how || '')}${pl.dl > 0.02 ? ` · <span class="bad">ระยะต่าง ${(pl.dl * 1000).toFixed(0)} มม.</span>` : ''}</div>` : '<span class="muted">ยังไม่วาง</span>'}</td>
-          <td style="white-space:nowrap">${ed && !sol.err ? `<button class="btn sm" data-place="${s.id}">${pl ? 'วางใหม่' : 'วางบนโมเดล'}</button>${pl ? `<button class="icon-btn" data-clear="${s.id}" title="ล้างตำแหน่ง">✕</button>` : ''}` : ''}</td></tr>`;
+          <td style="white-space:nowrap">${ed && !sol.err ? `<button class="btn sm" data-place="${s.id}">${pl ? 'ดูรูป / วางใหม่' : 'ดูรูป / วางบนโมเดล'}</button>${pl ? `<button class="icon-btn" data-clear="${s.id}" title="ล้างตำแหน่ง">✕</button>` : ''}` : ''}</td></tr>`;
       }).join('');
       const gen = S.defects.filter(d => d.tsc?.pid === T.pid).length;
       body.innerHTML = `<div class="tsc-src"><div><b>${esc(T.name)}</b> <span class="muted">· ข้อมูล ณ ${new Date(T.at).toLocaleString('th-TH')} จาก${esc(T.how || '')}</span></div>
@@ -1896,46 +1896,93 @@ function startTscPlace(sid) {
   const D = tscData(), T = P().tsc, surf = D.surfaces.find(s => s.id === sid), sol = D.sols[sid];
   if (!surf || !sol || sol.err) return;
   setTool('select'); endKnownPlace(); endMarkAdd(); endTscPlace();
-  const anchors = TSC.anchorsOf(sol).sort((a, b) => (b.outline ? 1 : 0) - (a.outline ? 1 : 0));
-  const outl = anchors.filter(a => a.outline);
-  const def = outl.length >= 2 ? [outl[0].key, outl[1].key] : ['r:' + surf.originRef, 'r:' + surf.axisRef];
+  const anchors = TSC.anchorsOf(sol);
+  const anchor = (k) => anchors.find(a => a.key === k);
   // link points shared with surfaces already placed
   const others = Object.entries(T.place || {}).filter(([s]) => s !== sid && D.sols[s] && !D.sols[s].err).map(([s, pl]) => ({ sid: s, name: D.surfaces.find(x => x.id === s)?.name, sol: D.sols[s], pl }));
   const links = TSC.suggestLinks(sol, others);
-  const K = S.tscPlace = { sid, slots: [{ key: def[0] }, { key: def[1] }], active: 0, nq: null, floorId: null };
-  const opts = (sel) => anchors.map(a => `<option value="${esc(a.key)}" ${a.key === sel ? 'selected' : ''}>${esc(a.label)}</option>`).join('');
-  const bar = h(`<div class="kc-bar" id="tscBar"><b>วาง “${esc(surf.name)}” บนโมเดล</b>
-    <div class="hint" style="margin:4px 0">เลือกจุดจากค่ากล้อง 2 จุด แล้วคลิกตำแหน่งเดียวกันบนโมเดล (คลิกบนผิวผนัง/พื้นตรงจุดนั้น)</div>
+  const old = T.place?.[sid];
+  const K = S.tscPlace = { sid, slots: [{}, {}], active: 0, nq: null, floorId: null };
+  if (old?.keys) { K.slots = old.keys.map((k, i) => ({ key: k, q: old.q?.[i] || null })); K.nq = old.nq || null; K.floorId = old.floorId; }
+  // points of surfaces already placed, as model positions (to tie a shared reference point)
+  const fromOpts = others.flatMap(o => { const f = TSC.mapper(o.pl); return TSC.anchorsOf(o.sol).filter(a => a.key.startsWith('r:') || a.outline).map(a => ({ id: `${o.sid}|${a.key}`, label: `${o.name} · ${a.label}`, q: f(a.p), nq: TSC.normalOnModel(o.sol, o.pl), floorId: o.pl.floorId })); });
+  // ---- elevation picture of the surface (as seen facing it)
+  const n = sol.n, rl = Math.hypot(n[0], n[1]) || 1, rt = [-n[1] / rl, n[0] / rl];
+  const uv = (p) => [p[0] * rt[0] + p[1] * rt[1], p[2]];
+  const all = anchors.map(a => ({ ...a, uv: uv(a.p) }));
+  const us = all.map(a => a.uv[0]), zs = all.map(a => a.uv[1]);
+  const u0 = Math.min(...us) - 0.3, u1 = Math.max(...us) + 0.9, z0 = Math.min(...zs) - 0.3, z1 = Math.max(...zs) + 0.3;
+  const W = 440, sc = W / (u1 - u0), H = Math.max(160, Math.min(380, (z1 - z0) * sc));
+  const scz = Math.min(sc, H / (z1 - z0));
+  const X = (u) => (u - u0) * sc, Y = (z) => H - (z - z0) * scz;
+  const PAL = ['#e11d48', '#2563eb', '#16a34a', '#ea580c', '#7c3aed', '#0891b2', '#c026d3', '#65a30d', '#dc2626', '#0d9488'];
+  let svg = '';
+  for (let g = Math.ceil(u0 * 2) / 2; g <= u1; g += 0.5) svg += `<line x1="${X(g)}" y1="0" x2="${X(g)}" y2="${H}" class="g${Math.abs(g % 1) < 1e-6 ? ' g1' : ''}"/>`;
+  for (let g = Math.ceil(z0 * 2) / 2; g <= z1; g += 0.5) svg += `<line x1="0" y1="${Y(g)}" x2="${W}" y2="${Y(g)}" class="g${Math.abs(g % 1) < 1e-6 ? ' g1' : ''}"/>`;
+  Object.entries(sol.lines).forEach(([name, L], li) => {
+    const col = L.type === 'outline' ? '#64748b' : PAL[li % PAL.length];
+    for (const poly of TSC.polylines(L)) svg += `<polyline points="${poly.map(p => uv(p)).map(([u, z]) => `${X(u).toFixed(1)},${Y(z).toFixed(1)}`).join(' ')}" fill="none" stroke="${col}" stroke-width="${L.type === 'outline' ? 1.5 : 2.2}" ${L.type === 'outline' ? 'stroke-dasharray="5 4"' : ''} stroke-linejoin="round"/>`;
+    if (L.type !== 'outline' && L.pts.length) { const [u, z] = uv(L.pts[0].p); svg += `<text x="${X(u) + 5}" y="${Y(z) - 5}" class="ln" fill="${col}">${esc(name)}</text>`; }
+  });
+  for (const a of all) {
+    const [x, y] = [X(a.uv[0]), Y(a.uv[1])], ref = a.key.startsWith('r:');
+    const shape = ref ? `<path d="M${x} ${y - 7}L${x + 6} ${y + 4}L${x - 6} ${y + 4}Z" class="pr"/>` : a.outline ? `<rect x="${x - 4.5}" y="${y - 4.5}" width="9" height="9" class="po"/>` : `<circle cx="${x}" cy="${y}" r="2.6" class="pc"/>`;
+    const lab = ref ? a.label.replace('จุดอ้างอิง ', '') : a.outline ? (a.label.split(' · ')[1] || a.label.replace('มุม/ขอบ ', '')) : '';
+    svg += `<g class="pt" data-k="${esc(a.key)}"><title>${esc(a.label)}</title><circle cx="${x}" cy="${y}" r="10" class="hit"/>${shape}${lab ? `<text x="${x + 8}" y="${y + 12}" class="pl">${esc(lab)}</text>` : ''}<g class="sel"></g></g>`;
+  }
+  const bar = h(`<div class="tsc-panel" id="tscBar">
+    <div class="tsc-head"><b>${esc(surf.name)}</b><span class="muted">${esc(surf.desc || '')}</span><button class="icon-btn" id="tscX" title="ปิด">✕</button></div>
+    <div class="hint">คลิกจุดในภาพ (▲ จุดอ้างอิง · ■ มุม/ขอบ · • จุดรอยร้าว) แล้วคลิกตำแหน่งเดียวกันบนโมเดล — 2 จุด หรือ 1 จุดพร้อมทิศของผิว</div>
     ${links.length ? `<div class="tsc-link">พบจุดเชื่อม: <b>${esc(links[0].labels[0])}/${esc(links[0].labels[1])}</b> = ${esc(links[0].labels[2])}/${esc(links[0].labels[3])} ของ “${esc(links[0].name)}” (ต่าง ${(links[0].err * 1000).toFixed(1)} มม.) <button class="btn sm primary" id="tscUseLink">ใช้จุดเชื่อมนี้</button></div>` : ''}
-    ${[0, 1].map(i => `<div class="kc-row" data-slot="${i}"><b>${i ? 'B' : 'A'}</b><select class="inp" data-ts="${i}">${opts(K.slots[i].key)}</select><button class="btn sm" data-tp="${i}"></button></div>
-      <div class="kc-row tsc-xyz"><span class="muted">พิกัดบนโมเดล ${i ? 'B' : 'A'} (ม.)</span>${['x', 'y', 'z'].map(a => `<input class="inp" data-tq="${i}" data-ax="${a}" inputmode="decimal" placeholder="${a}">`).join('')}</div>`).join('')}
-    <div class="kc-row tsc-xyz"><span class="muted">ผิวที่ยิงหันไปทาง</span><select class="inp" id="tscNrm"><option value="">อัตโนมัติ (จากผิวที่คลิก)</option><option value="1,0,0">+X</option><option value="-1,0,0">−X</option><option value="0,0,1">+Z</option><option value="0,0,-1">−Z</option><option value="0,1,0">+Y (พื้น)</option><option value="0,-1,0">−Y (ท้องพื้น)</option></select><span class="muted">ใช้เมื่อ 2 จุดอยู่แนวดิ่งเดียวกัน</span></div>
+    <div class="tsc-svg"><svg viewBox="0 0 ${W} ${H}" width="100%">${svg}</svg><div class="tsc-scale muted">ตาราง 0.5 ม. · มองหน้าผนังจากฝั่งกล้อง</div></div>
+    ${[0, 1].map(i => `<div class="tsc-slot" data-slot="${i}"><b class="tsc-ab">${i ? 'B' : 'A'}</b><span class="tsc-pn" data-pn="${i}"></span><button class="btn sm" data-tp="${i}"></button>
+      ${fromOpts.length ? `<select class="inp" data-from="${i}"><option value="">หรือใช้ตำแหน่งจุดของแผลที่วางแล้ว…</option>${fromOpts.map(o => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('')}</select>` : ''}</div>`).join('')}
+    <details class="tsc-more"><summary>พิมพ์พิกัดบนโมเดลเอง / ทิศของผิว</summary>
+      ${[0, 1].map(i => `<div class="kc-row tsc-xyz"><span class="muted">${i ? 'B' : 'A'} (ม.)</span>${['x', 'y', 'z'].map(a => `<input class="inp" data-tq="${i}" data-ax="${a}" inputmode="decimal" placeholder="${a}">`).join('')}</div>`).join('')}
+      <div class="kc-row tsc-xyz"><span class="muted">ผิวที่ยิงหันไปทาง</span><select class="inp" id="tscNrm"><option value="">อัตโนมัติ (จากผิวที่คลิก)</option><option value="1,0,0">+X</option><option value="-1,0,0">−X</option><option value="0,0,1">+Z</option><option value="0,0,-1">−Z</option><option value="0,1,0">+Y (พื้น)</option><option value="0,-1,0">−Y (ท้องพื้น)</option></select></div>
+    </details>
     <div class="kc-msg" id="tscMsg"></div>
-    <div class="ct3-row" style="margin-top:6px"><button class="btn sm primary" id="tscOk">บันทึกตำแหน่ง</button><button class="btn sm" id="tscNo">ยกเลิก</button></div></div>`);
+    <div class="ct3-row" style="margin-top:6px"><button class="btn sm primary" id="tscOk">บันทึกตำแหน่ง</button><button class="btn sm" id="tscClr">ล้างจุดที่เลือก</button><button class="btn sm" id="tscNo">ยกเลิก</button></div></div>`);
   $('#canvas').appendChild(bar); K.bar = bar;
-  const anchor = (k) => anchors.find(a => a.key === k);
   const solve = () => {
-    const s = K.slots; if (!s[0].q) return null;
-    const pr = s.filter(x => x.q).map(x => ({ p: anchor(x.key).p, q: x.q }));
+    const s = K.slots; if (!(s[0].key && s[0].q)) return null;
+    const pr = s.filter(x => x.key && x.q).map(x => ({ p: anchor(x.key).p, q: x.q }));
     if (pr.length === 1 && !(K.nOverride || K.nq)) return null;
     const r = TSC.solvePlace(pr, sol.n, K.nOverride || K.nq);
     if (r.err) return r;
-    return { ...r, floorId: K.floorId, keys: s.map(x => x.key), q: s.map(x => x.q || null), nq: K.nOverride || K.nq, at: Date.now() };
+    return { ...r, floorId: K.floorId, keys: s.map(x => x.key || null), q: s.map(x => x.q || null), nq: K.nOverride || K.nq, at: Date.now() };
   };
   const fillXYZ = () => $$('[data-tq]', bar).forEach(el => { const q = K.slots[+el.dataset.tq].q; const v = q ? q['xyz'.indexOf(el.dataset.ax)] : ''; if (document.activeElement !== el) el.value = v === '' ? '' : (+v).toFixed(3); });
   const draw = () => {
     fillXYZ();
-    $$('[data-tp]', bar).forEach(b => { const i = +b.dataset.tp, sl = K.slots[i]; b.textContent = sl.q ? (sl.from ? `✓ ${sl.from}` : '✓ คลิกแล้ว (คลิกใหม่เพื่อแก้)') : (K.active === i ? '👆 คลิกบนโมเดล…' : 'คลิกตำแหน่งบนโมเดล'); b.classList.toggle('primary', K.active === i && !sl.q); });
+    $$('.pt', bar).forEach(g => { const i = K.slots.findIndex(s => s.key === g.dataset.k); g.classList.toggle('on', i >= 0); $('.sel', g).innerHTML = i >= 0 ? (() => { const c = $('.hit', g); return `<circle cx="${c.getAttribute('cx')}" cy="${c.getAttribute('cy')}" r="9" class="ring"/><text x="${+c.getAttribute('cx') - 4}" y="${+c.getAttribute('cy') - 12}" class="ab">${i ? 'B' : 'A'}</text>`; })() : ''; });
+    [0, 1].forEach(i => {
+      const sl = K.slots[i], a = sl.key && anchor(sl.key);
+      $(`[data-pn="${i}"]`, bar).textContent = a ? a.label : (i ? 'ยังไม่เลือก (ไม่บังคับ)' : 'ยังไม่เลือก — คลิกจุดในภาพ');
+      const b = $(`[data-tp="${i}"]`, bar);
+      b.textContent = !a ? '—' : sl.q ? (sl.from ? `✓ ${sl.from}` : '✓ ตรึงแล้ว (คลิกใหม่เพื่อแก้)') : (K.active === i ? '👆 คลิกบนโมเดล…' : 'คลิกตำแหน่งบนโมเดล');
+      b.disabled = !a; b.classList.toggle('primary', !!a && K.active === i && !sl.q);
+      $(`[data-slot="${i}"]`, bar).classList.toggle('act', K.active === i);
+    });
     const r = solve(), msg = $('#tscMsg', bar);
     K.preview = r && !r.err ? r : null;
     msg.className = 'kc-msg' + (r?.err || r?.dl > 0.02 ? ' bad' : '');
-    msg.textContent = !r ? 'ใส่ตำแหน่งจุด A (และ B ถ้ามี) — ถ้ามีจุดเดียวต้องเลือกทิศที่ผิวหันไป' : r.err ? r.err : `วางด้วย${r.how}${K.slots[1].q ? ` · ระยะ A–B ในค่ากล้องกับบนโมเดลต่างกัน ${(r.dl * 1000).toFixed(0)} มม.${r.dl > 0.02 ? ' — ตรวจว่าเลือกจุดตรงกันหรือไม่' : ''}` : ' (จุด B ไม่บังคับ)'}`;
+    msg.textContent = !r ? 'ยังตรึงไม่ครบ — จุดเดียวต้องเลือกทิศของผิว หรือคลิกบนผิวตรงจุดนั้น' : r.err ? r.err : `วางด้วย${r.how}${K.slots[1].q ? ` · ระยะ A–B ในค่ากล้องกับบนโมเดลต่างกัน ${(r.dl * 1000).toFixed(0)} มม.${r.dl > 0.02 ? ' — ตรวจว่าเลือกจุดตรงกันหรือไม่' : ''}` : ''}`;
     renderContour3d();
   };
-  $$('[data-ts]', bar).forEach(s => s.onchange = () => { const i = +s.dataset.ts; K.slots[i] = { key: s.value }; K.active = i; draw(); });
+  $$('.pt', bar).forEach(g => g.onclick = () => {
+    let i = K.active; if (K.slots[i].key && K.slots[i].q && !K.slots[1 - i].q) i = 1 - i;
+    K.slots[i] = { key: g.dataset.k }; K.active = i; draw();
+  });
   $$('[data-tp]', bar).forEach(b => b.onclick = () => { K.active = +b.dataset.tp; draw(); });
+  $$('[data-from]', bar).forEach(s => s.onchange = () => {
+    const i = +s.dataset.from, o = fromOpts.find(x => x.id === s.value); if (!o) return;
+    if (!K.slots[i].key) { toast(`เลือกจุดในภาพสำหรับ ${i ? 'B' : 'A'} ก่อน`, 'error'); s.value = ''; return; }
+    K.slots[i] = { key: K.slots[i].key, q: o.q, from: o.label }; K.nq = K.nq || o.nq; K.floorId = o.floorId; s.value = ''; if (i === 0 && !K.slots[1].q) K.active = 1; draw();
+  });
   $$('[data-tq]', bar).forEach(el => el.oninput = () => {
     const i = +el.dataset.tq, v = ['x', 'y', 'z'].map(a => parseFloat($(`[data-tq="${i}"][data-ax="${a}"]`, bar).value));
+    if (!K.slots[i].key) return;
     if (v.every(isFinite)) { K.slots[i] = { key: K.slots[i].key, q: v, typed: true }; if (!K.floorId) K.floorId = S.floorId; draw(); }
   });
   $('#tscNrm', bar).onchange = (e) => { K.nOverride = e.target.value ? e.target.value.split(',').map(Number) : null; draw(); };
@@ -1944,24 +1991,25 @@ function startTscPlace(sid) {
     const L = links[0], o = others.find(x => x.sid === L.sid), f = TSC.mapper(o.pl);
     K.slots = [0, 1].map(i => ({ key: 'r:' + L.mine[i], q: f(o.sol.refs[L.theirs[i]].p), from: `${L.labels[2 + i]} ของ ${o.name}` }));
     K.nq = TSC.normalOnModel(o.sol, o.pl); K.floorId = o.pl.floorId;
-    $$('[data-ts]', bar).forEach((s, i) => { s.value = K.slots[i].key; });
     draw();
   };
   K.click = (hit) => {
-    if (K.floorId && hit.modelId !== K.floorId && (K.slots[0].q || K.slots[1].q)) { toast('คลิกบนโมเดลเดียวกับจุดแรก', 'error'); return; }
-    K.floorId = hit.modelId;
     const i = K.active;
+    if (!K.slots[i].key) { toast('คลิกเลือกจุดในภาพก่อน แล้วค่อยคลิกบนโมเดล', 'error'); return; }
+    if (K.floorId && hit.modelId !== K.floorId && K.slots[1 - i].q) { toast('คลิกบนโมเดลเดียวกับอีกจุด', 'error'); return; }
+    K.floorId = hit.modelId;
     K.slots[i] = { key: K.slots[i].key, q: hit.local.map(v => +(+v).toFixed(4)) };
     if (hit.normal) { const a = S.viewer.toLocal(hit.modelId, hit.point), b = S.viewer.toLocal(hit.modelId, hit.point.clone().add(hit.normal)); K.nq = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]; }
     if (i === 0 && !K.slots[1].q) K.active = 1;
     draw();
   };
-  $('#tscNo', bar).onclick = endTscPlace;
+  $('#tscNo', bar).onclick = endTscPlace; $('#tscX', bar).onclick = endTscPlace;
+  $('#tscClr', bar).onclick = () => { K.slots = [{}, {}]; K.active = 0; K.nq = null; K.nOverride = null; K.floorId = null; $('#tscNrm', bar).value = ''; draw(); };
   $('#tscOk', bar).onclick = async () => {
-    const r = solve(); if (!r || r.err) { toast(r?.err || 'ใส่ตำแหน่งจุด A ก่อน (จุดเดียวต้องเลือกทิศที่ผิวหันไป)', 'error'); return; }
+    const r = solve(); if (!r || r.err) { toast(r?.err || 'ตรึงจุด A ก่อน (จุดเดียวต้องเลือกทิศของผิว)', 'error'); return; }
     await tscSave({ place: { ...(P().tsc.place || {}), [sid]: r } });
     endTscPlace(); renderContour3d();
-    toast(`วาง “${surf.name}” แล้ว — กด ⋯ → รอยร้าวจากระบบบันทึกพิกัด เพื่อวางพื้นผิวถัดไปหรือสร้างเส้นรอยร้าว`, 'ok', 6000);
+    toast(`วาง “${surf.name}” แล้ว — กด ⋯ → รอยร้าวจากระบบบันทึกพิกัด เพื่อวางแผลถัดไปหรือสร้างเส้นรอยร้าว`, 'ok', 6000);
   };
   draw();
 }
