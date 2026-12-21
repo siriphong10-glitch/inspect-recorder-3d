@@ -18,7 +18,7 @@ export const FORMATS = {
   xyz: { label: 'XYZ / PTS / TXT (point cloud)', bin: false, up: 'z', unit: 'm' },
   c3d: { label: 'โมเดลโครงสร้างจาก Claude (.c3d.json)', bin: false, up: 'z', unit: 'm' },
 };
-export const ACCEPT = '.glb,.gltf,.ifc,.fbx,.dae,.obj,.stl,.ply,.las,.xyz,.pts,.txt,.json';
+export const ACCEPT = '.zip,.glb,.gltf,.ifc,.fbx,.dae,.obj,.stl,.ply,.las,.xyz,.pts,.txt,.json';
 export const UNITS = { m: ['เมตร (ม.)', 1], cm: ['เซนติเมตร (ซม.)', 0.01], mm: ['มิลลิเมตร (มม.)', 0.001], ft: ['ฟุต', 0.3048], in: ['นิ้ว', 0.0254] };
 
 export function detectFormat(name) {
@@ -344,4 +344,19 @@ export function memberAt(hit) {
   }
   while (o && !o.name && o.parent) o = o.parent;
   return o?.name ? { id: o.name, label: o.name } : null;
+}
+
+// ------------------------------------------------------------------ surroundings tags (landmarks)
+// file-frame point (file units, file up axis) -> model frame used for pins (metres, y up)
+export function fileToModel(rec, p) {
+  const s = UNITS[rec.unit || 'm']?.[1] || 1;
+  const [x, y, z] = p.map(v => (+v || 0) * s);
+  return rec.upAxis === 'z' ? [x, z, -y] : [x, y, z];
+}
+// tags from a Performax rack-model info file ({ format:'performax-rack-model', landmarks:[{text,label_th,position_mm}] })
+export function marksFromInfo(info, rec) {
+  if (!info || !Array.isArray(info.landmarks)) return [];
+  const mm = rec ? (p) => fileToModel({ ...rec, unit: 'mm' }, p) : (p) => p.map(v => v / 1000);
+  return info.landmarks.filter(l => l && (l.text || l.label_th) && Array.isArray(l.position_mm))
+    .map((l, i) => ({ id: 'lm' + Date.now().toString(36) + i, text: String(l.text || l.label_th), side: l.label_th || '', p: mm(l.position_mm).map(v => Math.round(v * 1000) / 1000) }));
 }

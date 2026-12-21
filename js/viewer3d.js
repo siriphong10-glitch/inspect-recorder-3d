@@ -142,6 +142,17 @@ export class Viewer {
     });
     this.request();
   }
+  // text tags for surroundings (building wall, aisle, next rack…) — list: [{ modelId, text, p:[x,y,z] model frame }]
+  setLandmarks(list = []) {
+    (this.lmkEls || []).forEach(e => e.remove());
+    this.lmk = list.filter(l => this.models.has(l.modelId) && l.p && String(l.text || '').trim());
+    this.lmkEls = this.lmk.map(l => {
+      const el = document.createElement('div'); el.className = 'lmk3d';
+      el.innerHTML = `<span>${escHtml(l.text)}</span>`; el._l = l;
+      this.pinLayer.appendChild(el); return el;
+    });
+    this.request();
+  }
   // extra objects drawn in a model's own frame (contour surfaces…): not pickable, follow the model's alignment
   setOverlays(list = []) {
     (this.ovl || []).forEach(o => o.obj.parent?.remove(o.obj));
@@ -324,6 +335,10 @@ export class Viewer {
       el.style.display = x < -40 || x > w + 40 || y > h + 10 ? 'none' : '';
       el.style.transform = `translate(${Math.max(60, Math.min(w - 60, x))}px, ${Math.max(36, y)}px)`;
     });
+    (this.lmkEls || []).forEach(el => {
+      if (!this.models.get(el._l.modelId)?.outer.visible) { el.style.display = 'none'; return; }
+      el._w = this.toWorld(el._l.modelId, el._l.p); place(el);
+    });
     this.pinLayer.querySelectorAll('.vx3d').forEach(place);
     this.draftEls?.forEach(place);
   }
@@ -391,6 +406,21 @@ export class Viewer {
     k.fillStyle = '#eef1f6'; k.fillRect(0, 0, w, h);
     k.drawImage(this.canvas, 0, 0, w, h);
     const v = new THREE.Vector3();
+    // surroundings tags (drawn under the pins)
+    for (const l of this.lmk || []) {
+      if (!this.models.get(l.modelId)?.outer.visible) continue;
+      v.copy(this.toWorld(l.modelId, l.p)).project(this.camera);
+      if (v.z > 1 || Math.abs(v.x) > 1.02 || Math.abs(v.y) > 1.02) continue;
+      const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h, fs = Math.round(Math.min(h, w * 0.75) / 48 * markerScale);
+      k.font = `600 ${fs}px Sarabun, sans-serif`;
+      const tw = k.measureText(l.text).width + fs * 1.1, th = fs * 1.7, ty = y - fs * 0.7 - th;
+      k.fillStyle = '#334155'; k.beginPath(); k.arc(x, y, fs * 0.28, 0, Math.PI * 2); k.fill();
+      k.strokeStyle = '#334155'; k.lineWidth = Math.max(1.5, fs / 10); k.beginPath(); k.moveTo(x, y); k.lineTo(x, ty + th); k.stroke();
+      const bx = Math.max(2, Math.min(w - tw - 2, x - tw / 2));
+      k.fillStyle = 'rgba(255,255,255,.95)'; k.strokeStyle = '#334155'; k.lineWidth = Math.max(1.5, fs / 12);
+      k.beginPath(); k.roundRect(bx, ty, tw, th, 5); k.fill(); k.stroke();
+      k.fillStyle = '#1e293b'; k.textAlign = 'center'; k.textBaseline = 'middle'; k.fillText(l.text, bx + tw / 2, ty + th / 2 + 1);
+    }
     for (const it of items || this.items) {
       if (!it.pts?.length || !this.models.get(it.floorId)?.outer.visible) continue;
       v.copy(this.toWorld(it.floorId, it.shape === 'point' ? it.pts[0] : centroid3(it.pts))).project(this.camera);

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { db, uid, blobUrl, forgetUrl } from './db.js';
-import { $, $$, esc, h, modal, confirmBox, promptBox, toast, pickFiles, compressImage, debounce, naturalCmp } from './utils.js';
+import { $, $$, esc, h, modal, confirmBox, promptBox, toast, pickFiles, compressImage, debounce, naturalCmp, loadScript } from './utils.js';
 import { loadBundle, touch, suggestNo, isDuplicateNo, renumberAll, compactNumbers, dupNumbers, normNo } from './project.js';
 import { TYPE_LABELS, fieldByRole, severityInfo, NO_SEVERITY_COLOR, textOn, defectTitle, groupKey, parseQty, fmtQty, repairQty, QTY_UNITS } from './templates.js';
 import { dropdown, projectDialog, editLogin, keysDialog } from './app.js';
@@ -9,7 +9,7 @@ import { nextCode, stationLevel, levelColor, typeDef, settingsOf, allTypes, ensu
 import { buildTestPanel, stationChips, pickTypeSet, testSettingsEditor } from './test-panel.js';
 import { renderDashboard, exportDashboardPng } from './dashboard.js';
 import { Viewer, polyArea3, pathLength, centroid3 } from './viewer3d.js';
-import { FORMATS, ACCEPT, UNITS, detectFormat, storeFile, fileOf, parse, WARN_MB, MAX_MB } from './models.js';
+import { FORMATS, ACCEPT, UNITS, detectFormat, storeFile, fileOf, parse, WARN_MB, MAX_MB, marksFromInfo } from './models.js';
 import './keypad.js';
 import { CT_TEST, contourObject, ctSummary, contourPng, surveyOf, fit3, levelAt3 } from './contour3d.js';
 import { sgn } from './topo.js';
@@ -374,11 +374,13 @@ function renderTabs() {
     { label: '⤢ ซูมให้เห็นทั้งโมเดลนี้', fn: () => fitModel(f) },
     { label: f.visible === false ? '👁 แสดงโมเดลนี้' : '🚫 ซ่อนโมเดลนี้', fn: () => toggleVisible(f) },
     { label: 'ⓘ ข้อมูลไฟล์โมเดล', fn: () => modelInfo(f) },
+    ...((f.marks || []).length ? [{ label: marksShown() ? '🏷 ซ่อนป้ายรอบโมเดล (ผนัง / ทางเดิน…)' : '🏷 แสดงป้ายรอบโมเดล (ผนัง / ทางเดิน…)', fn: () => { try { localStorage.setItem('ir3_marks', marksShown() ? '0' : '1'); } catch { /* */ } renderMarks(); } }] : []),
     ...(S.floors.length > 1 ? [{ label: localStorage.getItem('ir3_mlabels') === '0' ? '🏷 แสดงป้ายชื่อโมเดลในภาพรวม' : '🏷 ซ่อนป้ายชื่อโมเดลในภาพรวม', fn: () => { try { localStorage.setItem('ir3_mlabels', localStorage.getItem('ir3_mlabels') === '0' ? '1' : '0'); } catch { /* */ } renderModelLabels(); } }] : []),
     ...(canEdit() ? [
       '-',
       { label: '✎ เปลี่ยนชื่อโมเดล', fn: () => renameFloor(f) },
       { label: '⚙ หน่วย / แกนตั้ง / ตำแหน่ง', fn: () => modelSettings(f) },
+      { label: `🏷 ป้ายรอบโมเดล (ผนังอาคาร / ทางเดิน / ชั้นวางข้างเคียง)${(f.marks || []).length ? ` · ${f.marks.length} ป้าย` : ''}…`, fn: () => marksDialog(f) },
       { label: '⟳ แทนที่ด้วยไฟล์รุ่นใหม่ (หมุดเดิมอยู่ครบ)', fn: () => replaceModel(f) },
       { label: '📍 วางตำแหน่งด้วยพิกัดที่ทราบ (กริด / ระดับชั้น) — สำหรับพื้นที่ที่ไม่ซ้อนกับโมเดลอื่น', fn: () => startKnownPlace(f) },
       ...(S.floors.length > 1 ? [{ label: '⌖ จัดตำแหน่งให้ตรงกับโมเดลอื่น (จับคู่ 2 จุด — โมเดลที่ซ้อนกัน)', fn: () => startAlign(f) }] : []),
@@ -578,7 +580,34 @@ async function loadModels(fit) {
 async function importModels() {
   if (!canEdit()) return;
   const files = await pickFiles({ accept: ACCEPT, multiple: true });
-  for (const file of files) await importOne(file);
+  // a model file picked together with its *-info.json gets the info's surroundings tags
+  const infos = {};
+  for (const f of files) if (/info\.json$/i.test(f.name)) { try { infos[f.name.replace(/-?info\.json$/i, '').toLowerCase()] = JSON.parse(await f.text()); } catch { /* */ } }
+  for (const file of files) {
+    if (/info\.json$/i.test(file.name)) continue;
+    if (/\.zip$/i.test(file.name)) { await importZip(file); continue; }
+    const info = infos[file.name.replace(/\.[^.]+$/, '').toLowerCase()] || (Object.keys(infos).length === 1 && files.filter(x => !/info\.json$/i.test(x.name)).length === 1 ? Object.values(infos)[0] : null);
+    await importOne(file, info ? { info } : {});
+  }
+}
+// .zip holding a model file (+ optional *-info.json, e.g. a Performax rack model)
+async function importZip(file) {
+  setLoading(`กำลังเปิด “${file.name}”…`);
+  try {
+    await loadScript('vendor/jszip.min.js');
+    const zip = await JSZip.loadAsync(file);
+    const names = Object.keys(zip.files).filter(n => !zip.files[n].dir && !/(^|\/)(__MACOSX|\.)/.test(n));
+    const infoName = names.find(n => /info\.json$/i.test(n));
+    let info = null; if (infoName) { try { info = JSON.parse(await zip.file(infoName).async('string')); } catch { /* */ } }
+    const models = names.filter(n => n !== infoName && !/\.(csv|md|txt|pdf|png|jpe?g)$/i.test(n) && (!/\.json$/i.test(n) || /\.c3d\.json$/i.test(n)) && detectFormat(n));
+    setLoading(null);
+    if (!models.length) { toast(`ไม่พบไฟล์โมเดลใน “${file.name}”`, 'error', 5000); return; }
+    for (const n of models) {
+      const base = n.split('/').pop();
+      const f = new File([await zip.file(n).async('blob')], base);
+      await importOne(f, info ? { info, name: models.length === 1 && info.rack_name ? `Rack ${info.rack_name}` : undefined } : {});
+    }
+  } catch (e) { setLoading(null); console.error(e); toast('เปิดไฟล์ zip ไม่ได้: ' + e.message, 'error', 6000); }
 }
 async function importOne(file, preset = {}) {
   const fmt = detectFormat(file.name);
@@ -618,6 +647,7 @@ async function importOne(file, preset = {}) {
       createdAt: Date.now(), createdBy: await whoAmI(),
     };
     if (!f.shift) delete f.shift;
+    if (preset.info) { const mk = marksFromInfo(preset.info, f); if (mk.length) f.marks = mk; }
     await db.put('floors', f);
     S.floors.push(f);
     P().floorOrder = S.floors.map(x => x.id);
@@ -935,6 +965,7 @@ function setTool(t) {
   if (S.align) endAlign();
   if (S.ctRef) endCtRefs();
   if (S.known) endKnownPlace();
+  if (S.markAdd) endMarkAdd();
   S.relocate = null;
   S.tool = t;
   S.draft = null; S.viewer?.setDraft([]);
@@ -1032,6 +1063,7 @@ async function onCanvasClick(e) {
   if (S.relocate) { if (hit) await relocateTo(hit); return; }
   if (S.ctRef) { if (hit) ctRefClick(hit); return; }
   if (S.known) { if (hit) S.known.click(hit); return; }
+  if (S.markAdd) { if (hit) S.markAdd.click(hit); return; }
   if (S.tool === 'select' || !canEdit()) {
     if (hit) showPickInfo(hit); else { showPickInfo(null); select(null); }
     return;
@@ -1182,6 +1214,7 @@ function onKey(e) {
     if (S.relocate) { cancelRelocate(); return; }
     if (S.ctRef) { endCtRefs(); return; }
     if (S.known) { endKnownPlace(); return; }
+    if (S.markAdd) { endMarkAdd(); return; }
     if (S.draft) { S.draft = null; renderDraft(); updateHint(); return; }
     if (S.tool !== 'select') { setTool('select'); return; }
     select(null); return;
@@ -1824,8 +1857,57 @@ function setSolo(on) {
   if (on && f) fitModel(f); else S.viewer?.setView('iso');
 }
 function applyVisibility() { S.floors.forEach(f => { if (S.viewer?.models.has(f.id)) S.viewer.updateModel(viewRec(f)); }); renderModelLabels(); }
+function marksShown() { return localStorage.getItem('ir3_marks') !== '0'; }
+function renderMarks() {
+  if (!S?.viewer) return;
+  S.viewer.setLandmarks(marksShown() ? S.floors.filter(f => f.visible !== false).flatMap(f => (f.marks || []).map(m => ({ modelId: f.id, text: m.text, p: m.p }))) : []);
+}
+// tags for what surrounds the model (building wall, aisle, next rack…): shown on the model and in report pictures
+function marksDialog(f) {
+  const list = JSON.parse(JSON.stringify(f.marks || []));
+  const body = h(`<div><p class="hint" style="margin:0 0 6px">ป้ายบอกสิ่งที่อยู่รอบโมเดล เช่น ผนังอาคาร ทางเดินรถ ชั้นวางข้างเคียง — แสดงบนโมเดลและในภาพของรายงาน</p>
+    <div class="lmk-list"></div>
+    <div class="ct3-row"><button class="btn sm" data-a="add">＋ เพิ่มป้าย (คลิกตำแหน่งบนโมเดล)</button><button class="btn sm ghost" data-a="file">นำเข้าจากไฟล์ info.json / .zip ของชั้นวาง</button></div></div>`);
+  const draw = () => {
+    $('.lmk-list', body).innerHTML = list.length ? list.map((m, i) => `<div class="lmk-row"><input class="inp" data-i="${i}" value="${esc(m.text)}"><span class="muted">${esc(m.side ? m.side + ' · ' : '')}${m.p.map(v => v.toFixed(2)).join(', ')}</span><button class="icon-btn" data-del="${i}" title="ลบป้าย">🗑</button></div>`).join('') : '<p class="muted" style="margin:4px 0">ยังไม่มีป้าย</p>';
+    $$('[data-i]', body).forEach(el => el.oninput = () => { list[+el.dataset.i].text = el.value; });
+    $$('[data-del]', body).forEach(el => el.onclick = () => { list.splice(+el.dataset.del, 1); draw(); });
+  };
+  draw();
+  const save = async () => { f.marks = list.filter(m => String(m.text).trim()).map(m => ({ ...m, text: String(m.text).trim() })); await saveModel(f); };
+  const m = modal({ title: `ป้ายรอบโมเดล “${f.name}”`, body, wide: true, actions: [{ label: 'ยกเลิก' }, { label: 'บันทึก', kind: 'primary', onClick: async () => { await save(); toast('บันทึกป้ายแล้ว', 'ok'); } }] });
+  $('[data-a="add"]', body).onclick = async () => { await save(); m.close(); startMarkAdd(f); };
+  $('[data-a="file"]', body).onclick = async () => {
+    const [file] = await pickFiles({ accept: '.json,.zip' }); if (!file) return;
+    try {
+      let info;
+      if (/\.zip$/i.test(file.name)) { await loadScript('vendor/jszip.min.js'); const z = await JSZip.loadAsync(file); const n = Object.keys(z.files).find(x => /info\.json$/i.test(x)); if (!n) throw new Error('ไม่พบไฟล์ info.json ใน zip'); info = JSON.parse(await z.file(n).async('string')); }
+      else info = JSON.parse(await file.text());
+      const mk = marksFromInfo(info, f);
+      if (!mk.length) throw new Error('ไม่พบรายการ landmarks ในไฟล์');
+      const keep = list.filter(a => !mk.some(b => b.text === a.text && b.p.every((v, i) => Math.abs(v - a.p[i]) < 1e-3)));
+      list.length = 0; list.push(...keep, ...mk); draw();
+      toast(`เพิ่ม ${mk.length} ป้ายจากไฟล์ — กด “บันทึก”`, 'ok');
+    } catch (e) { toast('อ่านไฟล์ไม่ได้: ' + e.message, 'error', 6000); }
+  };
+}
+function startMarkAdd(f) {
+  if (!canEdit()) return;
+  setTool('select'); endMarkAdd(); endKnownPlace();
+  const bar = h(`<div class="kc-bar" id="mkBar"><b>คลิกตำแหน่งบนโมเดล “${esc(f.name)}” ที่จะวางป้าย</b> <span class="muted">(เช่น ด้านที่ติดผนังอาคาร) · Esc เพื่อเลิก</span> <button class="btn sm" id="mkNo">เสร็จ</button></div>`);
+  $('#canvas').appendChild(bar); $('#mkNo', bar).onclick = endMarkAdd;
+  S.markAdd = { f, bar, click: async (hit) => {
+    if (hit.modelId !== f.id) { toast(`คลิกบน “${f.name}”`, 'error'); return; }
+    const text = await promptBox('ข้อความบนป้าย', '', { label: 'ข้อความ', placeholder: 'เช่น ผนังอาคาร / ทางเดินรถ / Rack A' });
+    if (!text) return;
+    f.marks = [...(f.marks || []), { id: uid(), text: text.trim(), p: hit.local.map(v => Math.round(v * 1000) / 1000) }];
+    await saveModel(f); toast('เพิ่มป้ายแล้ว — คลิกต่อเพื่อเพิ่มอีก หรือกด “เสร็จ”', 'ok');
+  } };
+}
+function endMarkAdd() { if (!S?.markAdd) return; S.markAdd.bar?.remove(); S.markAdd = null; }
 function renderModelLabels() {
   if (!S?.viewer) return;
+  renderMarks();
   const show = S.floors.length > 1 && !isSolo() && localStorage.getItem('ir3_mlabels') !== '0';
   S.viewer.setModelLabels(show ? S.floors.filter(f => f.visible !== false).map(f => ({ id: f.id, text: `${f.name} · ${curItems().filter(d => d.floorId === f.id).length} จุด`, on: f.id === S.floorId })) : [],
     (id) => selectFloor(id, true));
