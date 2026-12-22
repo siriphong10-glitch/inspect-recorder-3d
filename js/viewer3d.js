@@ -316,7 +316,7 @@ export class Viewer {
     }
     // pin elements
     const keep = new Set();
-    const all = [...other.map(x => ({ ...x, faded: true })), ...items].filter(it => !it.bare);
+    const all = [...other.map(x => ({ ...x, faded: true })), ...items].filter(it => !it.bare && !it.nopin);
     for (const it of all) {
       const key = (it.faded ? 'o:' : '') + it.id;
       keep.add(key);

@@ -58,7 +58,7 @@ export async function openWorkspace(root, projectId) {
     filter: '', mode: ['test', 'overview'].includes(localStorage.getItem('ir3_mode_' + projectId)) ? localStorage.getItem('ir3_mode_' + projectId) : 'defect',
     showOther: localStorage.getItem('ir3_show_other') !== '0',
     confirm: localStorage.getItem('ir3_confirm') !== '0', pending: null,
-    lowPower: localStorage.getItem('ir3_eco') === '1',
+    lowPower: localStorage.getItem('ir3_eco') === '1', hidePins: localStorage.getItem('ir3_hidepins') === '1',
     cut: null,
   };
   S.floorId = (b.floors[0] || {}).id || null;
@@ -927,7 +927,7 @@ function renderTools() {
     <button class="tool" id="tViews" title="มุมมองที่บันทึกไว้">${ICON.cam}<span>มุมมอง ▾</span></button>
     ${ctPlaced() ? `<button class="tool ${ctShown() ? 'on' : ''}" id="tCt" title="แสดง/ซ่อนผิวระดับและเส้นชั้นความสูง (Contour) บนโมเดล · คลิกบนผิวเพื่ออ่านค่าระดับ"><span class="ct-ic">〰</span><span>Contour</span><kbd>G</kbd></button>` : ''}
     <button class="tool ${S.lowPower ? 'on' : ''}" id="tEco" title="ลดความละเอียดการแสดงผล ให้ลื่นขึ้นบนมือถือ/เครื่องที่สเปกไม่สูง">${ICON.eco}<span>โหมดประหยัด</span></button>`;
-  const labels = `<button class="tool ${S.showLabels ? 'on' : ''}" id="tLabels" title="แสดง/ซ่อนเลขบนหมุด">${ICON.label}<span>${isTest() ? 'แสดงรหัส' : 'แสดงเลข'}</span><kbd>L</kbd></button>${isTest() ? '' : `<button class="tool ${S.crackOnly ? 'on' : ''}" id="tCrack" title="ดูเฉพาะแนวรอยร้าว (รายการแบบเส้น) — ซ่อนหมุดและตัวเลขทั้งหมด"><span class="ct-ic">⚡</span><span>เฉพาะรอยร้าว</span><kbd>Y</kbd></button>`}`;
+  const labels = `<button class="tool ${S.showLabels ? 'on' : ''}" id="tLabels" title="แสดง/ซ่อนเลขบนหมุด">${ICON.label}<span>${isTest() ? 'แสดงรหัส' : 'แสดงเลข'}</span><kbd>L</kbd></button><button class="tool ${S.hidePins ? 'on' : ''}" id="tPins" title="ซ่อน/แสดงหมุดและป้ายเลขทั้งหมด — เส้นรอยร้าว พื้นที่ และ Contour ยังแสดงอยู่">${ICON.point}<span>${S.hidePins ? 'แสดงหมุด' : 'ซ่อนหมุด'}</span><kbd>H</kbd></button>${isTest() ? '' : `<button class="tool ${S.crackOnly ? 'on' : ''}" id="tCrack" title="ดูเฉพาะแนวรอยร้าว (รายการแบบเส้น) — ซ่อนหมุดและตัวเลขทั้งหมด"><span class="ct-ic">⚡</span><span>เฉพาะรอยร้าว</span><kbd>Y</kbd></button>`}`;
   if (!canEdit()) {
     bar.innerHTML = `${tool('select', 'หมุน/ดู', 'V')}${labels}<span class="tsep"></span>${views}
       <span class="hint" style="margin-left:10px">โหมดดูอย่างเดียว — กด “🔒 เข้าสู่ระบบ” ด้านบนเพื่อแก้ไข</span>`;
@@ -955,6 +955,7 @@ function renderTools() {
   if (!canEdit()) $('[data-tool]', bar).onclick = () => setTool('select');
   $('#tLabels').onclick = () => { S.showLabels = !S.showLabels; renderTools(); renderPins(); };
   if ($('#tCrack')) $('#tCrack').onclick = toggleCrackOnly;
+  $('#tPins').onclick = toggleHidePins;
   $$('[data-view]', bar).forEach(b => b.onclick = () => S.viewer?.setView(b.dataset.view));
   $('#zFit').onclick = () => S.viewer?.setView('iso');
   $('#tCut').onclick = toggleCut;
@@ -1091,10 +1092,17 @@ function viewItem(d, faded = false) {
 function renderPins() {
   if (!S?.viewer || S.mode === 'overview') return;
   if (S.crackOnly && !isTest()) { S.viewer.setItems(curItems().filter(d => d.shape === 'line').map(d => { const sf = fieldByRole(tplOf(d), 'severity'); const v = { ...viewItem(d), bare: true }; if (!(sf && d.data?.[sf.key])) v.color = '#ffe600'; return v; }), []); renderDraft(); return; }
-  const list = curItems().map(d => viewItem(d));
-  const other = S.showOther ? (isTest() ? S.defects : S.tests).map(d => viewItem(d, true)) : [];
+  let list = curItems().map(d => viewItem(d));
+  let other = S.showOther ? (isTest() ? S.defects : S.tests).map(d => viewItem(d, true)) : [];
+  // pins hidden: keep the drawn lines / areas (cracks, zones), drop every pin badge
+  if (S.hidePins) { list = list.map(x => ({ ...x, nopin: true })); other = other.map(x => ({ ...x, nopin: true })); }
   S.viewer.setItems(list, other);
   renderDraft();
+}
+function toggleHidePins() {
+  S.hidePins = !S.hidePins;
+  try { localStorage.setItem('ir3_hidepins', S.hidePins ? '1' : '0'); } catch { /* */ }
+  renderTools(); renderPins();
 }
 function toggleCrackOnly() {
   S.crackOnly = !S.crackOnly;
@@ -1297,6 +1305,7 @@ function onKey(e) {
   if (['1', '2', '3', '4'].includes(k)) { S.viewer?.setView(['iso', 'top', 'front', 'side'][+k - 1]); return; }
   if (k === 'l') { S.showLabels = !S.showLabels; renderTools(); renderPins(); return; }
   if (k === 'y' && !isTest()) { toggleCrackOnly(); return; }
+  if (k === 'h') { toggleHidePins(); return; }
   if (k === 'x') { toggleCut(); return; }
   if (k === 'g' && ctPlaced()) { toggleCt(); return; }
   if (k === '[') { toggleLeft(); return; }
