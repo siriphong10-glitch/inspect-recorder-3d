@@ -444,16 +444,70 @@ export class Viewer {
       k.beginPath(); k.roundRect(bx, ty, tw, th, 5); k.fill(); k.stroke();
       k.fillStyle = '#1e293b'; k.textAlign = 'center'; k.textBaseline = 'middle'; k.fillText(l.text, bx + tw / 2, ty + th / 2 + 1);
     }
+    // pins: tags set out at the left / right edges with an arrow to the pinned spot, so no tag covers a member
+    const marks = [];
     for (const it of items || this.items) {
       if (!it.pts?.length || !this.models.get(it.floorId)?.outer.visible) continue;
-      v.copy(this.toWorld(it.floorId, it.shape === 'point' ? it.pts[0] : centroid3(it.pts))).project(this.camera);
-      if (v.z > 1 || Math.abs(v.x) > 1.05 || Math.abs(v.y) > 1.05) continue;
-      const x = (v.x + 1) / 2 * w, y = (1 - v.y) / 2 * h, fs = Math.round(Math.min(h, w * 0.75) / 42 * markerScale);
+      v.copy(this.toWorld(it.floorId, it.shape === 'point' ? it.pts[0] : it.shape === 'line' ? midAlong(it.pts) : centroid3(it.pts))).project(this.camera);
+      if (v.z > 1 || Math.abs(v.x) > 1.02 || Math.abs(v.y) > 1.02) continue;
+      marks.push({ it, x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h });
+    }
+    if (marks.length) {
+      const pad = Math.round(Math.min(w, h) * 0.02);
+      let fs = Math.round(Math.min(h, w * 0.75) / 42 * markerScale);
+      // where the visible model sits in the picture: tag columns go just beside it
+      let bx0 = w, bx1 = 0; const cv = new THREE.Vector3();
+      this.models.forEach((mm, id) => {
+        if (!mm.outer.visible) return; const bb = new THREE.Box3().expandByObject(mm.inner); if (bb.isEmpty()) return;
+        for (let i = 0; i < 8; i++) { cv.set(i & 1 ? bb.max.x : bb.min.x, i & 2 ? bb.max.y : bb.min.y, i & 4 ? bb.max.z : bb.min.z).project(this.camera); if (cv.z > 1) continue; const sx = (cv.x + 1) / 2 * w; bx0 = Math.min(bx0, sx); bx1 = Math.max(bx1, sx); }
+      });
+      const sides = { L: [], R: [] };
+      const zone = fs * 4.5;   // a pin closer than this to an edge gets its tag on the other side
+      marks.forEach(m => { let s = m.x < w / 2 ? 'L' : 'R'; if (s === 'L' && m.x < pad + zone) s = 'R'; else if (s === 'R' && m.x > w - pad - zone) s = 'L'; sides[s].push(m); });
+      // keep the two columns roughly balanced when one is crowded
+      const cap = () => Math.floor((h - 2 * pad) / (fs * 1.75 * 1.3));
+      while (Math.abs(sides.L.length - sides.R.length) > 1 && Math.max(sides.L.length, sides.R.length) > cap()) {
+        const [from, to] = sides.L.length > sides.R.length ? ['L', 'R'] : ['R', 'L'];
+        sides[from].sort((a, b) => (from === 'L' ? a.x - b.x : b.x - a.x)); sides[to].push(sides[from].pop());
+      }
+      const most = Math.max(sides.L.length, sides.R.length);
+      fs = Math.max(10, Math.min(fs, Math.floor((h - 2 * pad) / (most * 1.75 * 1.3))));
+      const th = fs * 1.75, gap = th * 0.3;
       k.font = `700 ${fs}px Sarabun, sans-serif`;
-      const tw = Math.max(fs * 1.9, k.measureText(it.label).width + fs * 0.9), th = fs * 1.75;
-      k.fillStyle = it.color; k.strokeStyle = it.sel ? '#1f3a5f' : '#fff'; k.lineWidth = it.sel ? 4 : 2.5;
-      k.beginPath(); k.roundRect(x - tw / 2, y - th / 2, tw, th, it.shape === 'point' && it.kind !== 'test' ? th / 2 : 6); k.fill(); k.stroke();
-      k.fillStyle = it.textColor || '#fff'; k.textAlign = 'center'; k.textBaseline = 'middle'; k.fillText(it.label, x, y + 1);
+      const twOf = (m) => Math.max(fs * 1.9, k.measureText(m.it.label).width + fs * 0.9);
+      for (const [side, list] of Object.entries(sides)) {
+        if (!list.length) continue;
+        list.sort((a, b) => a.y - b.y);
+        // spread the tags down the column near their own height, never overlapping
+        const ys = list.map(m => Math.min(Math.max(m.y, pad + th / 2), h - pad - th / 2));
+        for (let i = 1; i < ys.length; i++) ys[i] = Math.max(ys[i], ys[i - 1] + th + gap);
+        const over = ys[ys.length - 1] - (h - pad - th / 2);
+        if (over > 0) { ys[ys.length - 1] -= over; for (let i = ys.length - 2; i >= 0; i--) ys[i] = Math.min(ys[i], ys[i + 1] - th - gap); }
+        const colW = Math.max(...list.map(twOf)), gapM = fs * 1.5;
+        // column edge next to the model when there is room, else at the picture edge
+        const cL = Math.max(pad + colW, Math.min(bx0 - gapM, w / 2 - gapM)), cR = Math.min(w - pad - colW, Math.max(bx1 + gapM, w / 2 + gapM));
+        list.forEach((m, i) => {
+          const it = m.it, tw = twOf(m), ty = ys[i];
+          const tx = side === 'L' ? cL - tw / 2 : cR + tw / 2;
+          const ex = side === 'L' ? tx + tw / 2 : tx - tw / 2;   // tag edge the leader starts from
+          const ang = Math.atan2(m.y - ty, m.x - ex), ah = Math.max(7, fs * 0.55), lw = Math.max(1.5, fs / 11);
+          const endX = m.x - Math.cos(ang) * fs * 0.32, endY = m.y - Math.sin(ang) * fs * 0.32;
+          // leader with a light halo so it reads over the model
+          k.lineCap = 'round';
+          k.strokeStyle = 'rgba(255,255,255,.9)'; k.lineWidth = lw + 3; k.beginPath(); k.moveTo(ex, ty); k.lineTo(endX, endY); k.stroke();
+          k.strokeStyle = it.color; k.lineWidth = lw; k.beginPath(); k.moveTo(ex, ty); k.lineTo(endX, endY); k.stroke();
+          // arrow head at the pinned spot
+          k.fillStyle = it.color; k.strokeStyle = '#fff'; k.lineWidth = 1.5;
+          k.beginPath(); k.moveTo(endX, endY);
+          k.lineTo(endX - ah * Math.cos(ang - 0.42), endY - ah * Math.sin(ang - 0.42));
+          k.lineTo(endX - ah * Math.cos(ang + 0.42), endY - ah * Math.sin(ang + 0.42)); k.closePath(); k.fill(); k.stroke();
+          k.beginPath(); k.arc(m.x, m.y, Math.max(3, fs * 0.2), 0, Math.PI * 2); k.fillStyle = it.color; k.fill(); k.strokeStyle = '#fff'; k.lineWidth = 1.5; k.stroke();
+          // the tag
+          k.fillStyle = it.color; k.strokeStyle = it.sel ? '#1f3a5f' : '#fff'; k.lineWidth = it.sel ? 3 : 2.5;
+          k.beginPath(); k.roundRect(tx - tw / 2, ty - th / 2, tw, th, it.shape === 'point' && it.kind !== 'test' ? th / 2 : 6); k.fill(); k.stroke();
+          k.fillStyle = it.textColor || '#fff'; k.textAlign = 'center'; k.textBaseline = 'middle'; k.fillText(it.label, tx, ty + 1);
+        });
+      }
     }
     // restore
     vis.forEach((v, id) => { this.models.get(id).outer.visible = v; });
@@ -465,4 +519,13 @@ export class Viewer {
   }
 }
 
+// point half way along a polyline (a tag arrow lands on the crack itself, not beside a curved one)
+function midAlong(pts) {
+  if (pts.length < 2) return pts[0];
+  const L = []; let tot = 0;
+  for (let i = 1; i < pts.length; i++) { const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]); L.push(d); tot += d; }
+  let need = tot / 2;
+  for (let i = 0; i < L.length; i++) { if (need <= L[i] || i === L.length - 1) { const f = L[i] ? Math.min(1, need / L[i]) : 0; return pts[i].map((v, j) => v + (pts[i + 1][j] - v) * f); } need -= L[i]; }
+  return pts[0];
+}
 function escHtml(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }

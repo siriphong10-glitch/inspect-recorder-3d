@@ -1472,6 +1472,8 @@ const reportSnap = {
     if (!S.viewer?.models.has(floor.id)) return null;
     const box = S.viewer.modelBox(floor.id);
     const cam = S.viewer.camFit(box, 'iso', w / h);
+    // pull back a little so the tags at the left / right edges sit beside the model, not on it
+    if (items.length) { const t3 = new THREE.Vector3(...cam.t), p3 = new THREE.Vector3(...cam.p); cam.p = t3.clone().add(p3.sub(t3).multiplyScalar(1.3)).toArray(); }
     const list = items.map((it, i) => {
       const d = it.d || {}; const col = it.color || '#64748b';
       return { id: d.id || 'r' + i, floorId: floor.id, shape: d.shape === 'point' || !d.shape ? 'point' : d.shape, pts: d.pts, label: String(it.no ?? ''), color: col, textColor: textOn(col), kind: d.layer === 'test' || !d.id ? 'test' : 'defect' };
