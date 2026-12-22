@@ -412,7 +412,8 @@ export class Viewer {
     return { p: arr(c.clone().add(new THREE.Vector3(...dir).normalize().multiplyScalar(fit))), t: arr(c) };
   }
   modelBox(id) { const m = this.models.get(id); const b = new THREE.Box3(); if (m) { const v = m.outer.visible; m.outer.visible = true; b.expandByObject(m.inner); m.outer.visible = v; } return b; }
-  async snapshot({ cam = null, w = 1600, h = 1000, items = null, only = null, markerScale = 1, lmkModels = null } = {}) {
+  async snapshot({ cam = null, w = 1600, h = 1000, items = null, only = null, markerScale = 1, lmkModels = null, callout = null } = {}) {
+    const co = callout || { mode: 'one', color: '#000000' };
     const oldCam = this.getCam(), r = this.renderer;
     const vis = new Map(); if (only) this.models.forEach((m, id) => { vis.set(id, m.outer.visible); m.outer.visible = only.includes(id); });
     const oldNear = this.camera.near, oldFar = this.camera.far;
@@ -452,7 +453,17 @@ export class Viewer {
       if (v.z > 1 || Math.abs(v.x) > 1.02 || Math.abs(v.y) > 1.02) continue;
       marks.push({ it, x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h });
     }
-    if (marks.length) {
+    if (marks.length && co.mode === 'none') {
+      // tags on the pins themselves
+      for (const m of marks) {
+        const it = m.it, fs = Math.round(Math.min(h, w * 0.75) / 42 * markerScale);
+        k.font = `700 ${fs}px Sarabun, sans-serif`;
+        const tw = Math.max(fs * 1.9, k.measureText(it.label).width + fs * 0.9), th = fs * 1.75;
+        k.fillStyle = it.color; k.strokeStyle = it.sel ? '#1f3a5f' : '#fff'; k.lineWidth = it.sel ? 4 : 2.5;
+        k.beginPath(); k.roundRect(m.x - tw / 2, m.y - th / 2, tw, th, it.shape === 'point' && it.kind !== 'test' ? th / 2 : 6); k.fill(); k.stroke();
+        k.fillStyle = it.textColor || '#fff'; k.textAlign = 'center'; k.textBaseline = 'middle'; k.fillText(it.label, m.x, m.y + 1);
+      }
+    } else if (marks.length) {
       const pad = Math.round(Math.min(w, h) * 0.02);
       let fs = Math.round(Math.min(h, w * 0.75) / 42 * markerScale);
       // where the visible model sits in the picture: tag columns go just beside it
@@ -495,9 +506,10 @@ export class Viewer {
           // leader with a light halo so it reads over the model
           k.lineCap = 'round';
           k.strokeStyle = 'rgba(255,255,255,.9)'; k.lineWidth = lw + 3; k.beginPath(); k.moveTo(ex, ty); k.lineTo(endX, endY); k.stroke();
-          k.strokeStyle = it.color; k.lineWidth = lw; k.beginPath(); k.moveTo(ex, ty); k.lineTo(endX, endY); k.stroke();
+          const ac = co.mode === 'tag' ? it.color : (co.color || '#000000');
+          k.strokeStyle = ac; k.lineWidth = lw; k.beginPath(); k.moveTo(ex, ty); k.lineTo(endX, endY); k.stroke();
           // arrow head at the pinned spot
-          k.fillStyle = it.color; k.strokeStyle = '#fff'; k.lineWidth = 1.5;
+          k.fillStyle = ac; k.strokeStyle = '#fff'; k.lineWidth = 1.5;
           k.beginPath(); k.moveTo(endX, endY);
           k.lineTo(endX - ah * Math.cos(ang - 0.42), endY - ah * Math.sin(ang - 0.42));
           k.lineTo(endX - ah * Math.cos(ang + 0.42), endY - ah * Math.sin(ang + 0.42)); k.closePath(); k.fill(); k.stroke();

@@ -1466,19 +1466,103 @@ async function snapshotFn(d, { w = 1400, h = 900, all = false } = {}) {
 }
 
 // pictures for the Word/PDF report (report.js)
+// export picture settings: tag/arrow style and the view picked for each model in the preview
+const expCfg = { callout: { mode: 'one', color: '#000000' } };
+const expCamKey = (fid) => 'ir3_expcam_' + fid;
+function expCam(floor, w, h, withTags) {
+  try { const c = JSON.parse(localStorage.getItem(expCamKey(floor.id)) || 'null'); if (c?.p && c?.t) return c; } catch { /* */ }
+  const cam = S.viewer.camFit(S.viewer.modelBox(floor.id), 'iso', w / h);
+  // pull back a little so the tags at the left / right edges sit beside the model, not on it
+  if (withTags && expCfg.callout.mode !== 'none') { const t3 = new THREE.Vector3(...cam.t), p3 = new THREE.Vector3(...cam.p); cam.p = t3.clone().add(p3.sub(t3).multiplyScalar(1.3)).toArray(); }
+  return cam;
+}
+const snapList = (floor, items) => items.map((it, i) => {
+  const d = it.d || {}; const col = it.color || '#64748b';
+  return { id: d.id || 'r' + i, floorId: floor.id, shape: d.shape === 'point' || !d.shape ? 'point' : d.shape, pts: d.pts, label: String(it.no ?? ''), color: col, textColor: textOn(col), kind: d.layer === 'test' || !d.id ? 'test' : 'defect' };
+}).filter(x => x.pts?.length);
+// look over each model picture before export: drag to turn, right-drag / shift-drag to move, wheel or +/− to zoom
+async function previewPictures(pics, { aspect = 1.5, markerScale = 1 } = {}) {
+  pics = pics.filter(x => S.viewer?.models.has(x.floor.id));
+  if (!pics.length) return true;
+  const W = 1200, H = Math.round(W / aspect);
+  let i = 0, cam = null, busy = false, again = false;
+  const body = h(`<div class="xp-prev"><div class="xp-top"><b class="xp-name"></b><span class="muted xp-n"></span></div>
+    <div class="xp-img"><img alt=""><div class="xp-wait">กำลังสร้างภาพ…</div></div>
+    <div class="xp-tools">
+      <button class="btn sm" data-z="0.85" title="ซูมเข้า">＋ ซูมเข้า</button><button class="btn sm" data-z="1.18" title="ซูมออก">－ ซูมออก</button>
+      <button class="btn sm" data-r="-15" title="หมุนซ้าย">⟲</button><button class="btn sm" data-r="15" title="หมุนขวา">⟳</button>
+      <button class="btn sm" data-t="-8" title="มองจากสูงขึ้น">⤒</button><button class="btn sm" data-t="8" title="มองต่ำลง">⤓</button>
+      <button class="btn sm" data-v="iso">มุมเฉียง</button><button class="btn sm" data-v="top">มุมบน</button><button class="btn sm" data-v="front">ด้านหน้า</button>
+      <button class="btn sm ghost" data-reset>กลับค่าเริ่มต้น</button></div>
+    <p class="hint" style="margin:4px 0 0">ลากบนภาพเพื่อหมุน · คลิกขวาลาก หรือ Shift+ลาก เพื่อเลื่อน · เลื่อนล้อเมาส์เพื่อซูม — ภาพนี้คือภาพที่จะลงในรายงาน</p></div>`);
+  const m = modal({ title: 'ตรวจภาพโมเดลก่อนส่งออก', body, wide: true, actions: [{ label: 'ยกเลิกการส่งออก', value: false }, { label: '← ก่อนหน้า', onClick: () => { if (i > 0) { save(); i--; load(); } return false; } }, { label: 'ยืนยันภาพนี้ →', kind: 'primary', onClick: () => { save(); if (i < pics.length - 1) { i++; load(); return false; } return true; } }] });
+  const img = $('img', body), wait = $('.xp-wait', body);
+  const nextBtn = () => $$('.modal-foot .btn', m.el).pop();
+  const save = () => { try { localStorage.setItem(expCamKey(pics[i].floor.id), JSON.stringify(cam)); } catch { /* */ } };
+  const render = async (fast) => {
+    if (busy) { again = true; return; }
+    busy = true; wait.style.display = '';
+    try {
+      const pic = pics[i], s = fast ? 0.5 : 1;
+      const c = await S.viewer.snapshot({ cam, w: Math.round(W * s), h: Math.round(H * s), items: snapList(pic.floor, pic.items), only: [pic.floor.id], markerScale, callout: expCfg.callout });
+      img.src = c.toDataURL('image/jpeg', 0.85); c.width = c.height = 0;
+    } finally { busy = false; wait.style.display = 'none'; if (again) { again = false; render(fast); } }
+  };
+  const load = () => {
+    const pic = pics[i];
+    $('.xp-name', body).textContent = pic.floor.name; $('.xp-n', body).textContent = `ภาพที่ ${i + 1}/${pics.length} · ${pic.items.length} จุด`;
+    cam = expCam(pic.floor, W, H, pic.items.length > 0);
+    $$('.modal-foot .btn', m.el)[1].disabled = i === 0;
+    nextBtn().textContent = i < pics.length - 1 ? 'ยืนยันภาพนี้ →' : 'ยืนยันและส่งออก';
+    render();
+  };
+  const V = (a) => new THREE.Vector3(...a);
+  const orbit = (dYaw, dPitch) => {
+    const t = V(cam.t), off = V(cam.p).sub(t), r = off.length();
+    let yaw = Math.atan2(off.x, off.z), pitch = Math.asin(Math.max(-1, Math.min(1, off.y / r)));
+    yaw += dYaw; pitch = Math.max(-0.2, Math.min(Math.PI / 2 - 0.001, pitch + dPitch));
+    cam = { p: t.clone().add(new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(r)).toArray(), t: cam.t };
+  };
+  const zoom = (k) => { const t = V(cam.t), off = V(cam.p).sub(t); cam = { p: t.clone().add(off.multiplyScalar(k)).toArray(), t: cam.t }; };
+  const pan = (dx, dy) => {
+    const t = V(cam.t), p = V(cam.p), off = p.clone().sub(t), r = off.length();
+    const fwd = off.clone().negate().normalize(), right = new THREE.Vector3().crossVectors(fwd, new THREE.Vector3(0, 1, 0)).normalize(), up = new THREE.Vector3().crossVectors(right, fwd);
+    const k = r * Math.tan(S.viewer.camera.fov * Math.PI / 360) * 2 / img.clientHeight;
+    const mv = right.multiplyScalar(-dx * k).add(up.multiplyScalar(dy * k));
+    cam = { p: p.add(mv).toArray(), t: t.add(mv).toArray() };
+  };
+  $$('[data-z]', body).forEach(b => b.onclick = () => { zoom(+b.dataset.z); render(); });
+  $$('[data-r]', body).forEach(b => b.onclick = () => { orbit(+b.dataset.r * Math.PI / 180, 0); render(); });
+  $$('[data-t]', body).forEach(b => b.onclick = () => { orbit(0, -(+b.dataset.t) * Math.PI / 180); render(); });
+  $$('[data-v]', body).forEach(b => b.onclick = () => { const f = pics[i].floor; const c = S.viewer.camFit(S.viewer.modelBox(f.id), b.dataset.v, W / H); if (pics[i].items.length && expCfg.callout.mode !== 'none') zoomFrom(c); else cam = c; render(); });
+  const zoomFrom = (c) => { cam = c; zoom(1.3); };
+  $('[data-reset]', body).onclick = () => { try { localStorage.removeItem(expCamKey(pics[i].floor.id)); } catch { /* */ } cam = expCam(pics[i].floor, W, H, pics[i].items.length > 0); render(); };
+  // mouse on the picture
+  const box = $('.xp-img', body); let drag = null;
+  box.addEventListener('contextmenu', e => e.preventDefault());
+  box.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey }; box.setPointerCapture(e.pointerId); });
+  box.addEventListener('pointermove', e => {
+    if (!drag) return; const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+    if (drag.pan) pan(dx, dy); else orbit(-dx * 0.008, dy * 0.006);
+    render(true);
+  });
+  box.addEventListener('pointerup', () => { if (drag) { drag = null; render(); } });
+  box.addEventListener('wheel', e => { e.preventDefault(); zoom(e.deltaY > 0 ? 1.1 : 0.9); render(true); clearTimeout(box._t); box._t = setTimeout(() => render(), 250); }, { passive: false });
+  load();
+  return !!(await m.done);
+}
 const reportSnap = {
+  config: (c) => { if (c?.callout) expCfg.callout = c.callout; },
+  preview: previewPictures,
   // whole model, only that model shown, given pins
   model: async (floor, items, { w, h, markerScale = 1 }) => {
     if (!S.viewer?.models.has(floor.id)) return null;
-    const box = S.viewer.modelBox(floor.id);
-    const cam = S.viewer.camFit(box, 'iso', w / h);
-    // pull back a little so the tags at the left / right edges sit beside the model, not on it
-    if (items.length) { const t3 = new THREE.Vector3(...cam.t), p3 = new THREE.Vector3(...cam.p); cam.p = t3.clone().add(p3.sub(t3).multiplyScalar(1.3)).toArray(); }
+    const cam = expCam(floor, w, h, items.length > 0);
     const list = items.map((it, i) => {
       const d = it.d || {}; const col = it.color || '#64748b';
       return { id: d.id || 'r' + i, floorId: floor.id, shape: d.shape === 'point' || !d.shape ? 'point' : d.shape, pts: d.pts, label: String(it.no ?? ''), color: col, textColor: textOn(col), kind: d.layer === 'test' || !d.id ? 'test' : 'defect' };
     });
-    return S.viewer.snapshot({ cam, w, h, items: list, only: [floor.id], markerScale });
+    return S.viewer.snapshot({ cam, w, h, items: list, only: [floor.id], markerScale, callout: expCfg.callout });
   },
   // centred on a set of pins (one heading or one point)
   items: async (ds, { w, h }) => {
@@ -1494,7 +1578,7 @@ const reportSnap = {
       if (dir.y < 0.25) dir.y = 0.25;
       cam = { p: c.clone().add(dir.normalize().multiplyScalar(Math.max(vis.length === 1 ? 6 : 8, ext * 1.4))).toArray(), t: c.toArray() };
     }
-    return S.viewer.snapshot({ cam, w, h, items: vis.map(d => ({ ...viewItem(d), sel: true })), lmkModels: [...new Set(vis.map(d => d.floorId))] });
+    return S.viewer.snapshot({ cam, w, h, items: vis.map(d => ({ ...viewItem(d), sel: true })), lmkModels: [...new Set(vis.map(d => d.floorId))], callout: expCfg.callout });
   },
   // place text: member and coordinates; measure = area (m²) / length (m) from the model
   where: (d) => {

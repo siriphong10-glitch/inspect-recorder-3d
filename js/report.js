@@ -341,7 +341,9 @@ export async function exportDialog(projectId, initialFmt = 'word') {
         <label class="fld" data-for="word pdf"><span>ความละเอียดภาพโมเดล</span>${sel('planDpi', [[150, 'ปกติ (ไฟล์เล็กกว่า)'], [220, 'สูง (คมที่สุด)']], pref('planDpi3', 150))}</label>
         <label class="fld" data-for="word pdf"><span>ขนาดหน้าภาพโมเดลในรายงาน</span>${sel('planPaper', [['A4', 'A4 (ทั้งเล่มขนาดเดียวกัน)'], ['A3', 'A3 (ภาพใหญ่)']], pref('planPaper3', 'A4'))}</label>
         <label class="fld" data-for="word pdf"><span>ขนาดหมุดบนภาพ</span>${sel('marker', [[0.6, 'เล็ก'], [1, 'ปานกลาง'], [1.4, 'ใหญ่'], [1.9, 'ใหญ่มาก']], pref('marker', 1))}</label>
+        <label class="fld" data-for="word pdf"><span>ป้ายเลขบนภาพโมเดล</span><span style="display:flex;gap:6px;align-items:center">${sel('arrowMode', [['one', 'วางข้างโมเดล + ลูกศรสีเดียว'], ['tag', 'วางข้างโมเดล + ลูกศรสีตามป้าย'], ['none', 'วางที่จุด (ไม่มีลูกศร)']], pref('arrowMode', 'one'))}<input type="color" name="arrowColor" value="${esc(pref('arrowColor', '#000000'))}" title="สีลูกศร" style="width:38px;height:30px;padding:0;border:1px solid #cbd5e1;border-radius:6px"></span></label>
       </div>
+      ${ckb('previewPlans', 'ตรวจและปรับมุมภาพโมเดลก่อนส่งออก (ซูม / หมุน / เลื่อน ทีละโมเดล)', pref('previewPlans', true))}
       <p class="hint" id="expCount"></p>
     </div>
     <div id="expProg" style="display:none"><p class="muted" id="expMsg" style="margin:10px 0 0"></p><div class="progress"><div id="expBar"></div></div></div>
@@ -399,7 +401,7 @@ export async function exportDialog(projectId, initialFmt = 'word') {
         const opts = {
           cover: ck('cover'), summary: ck('summary'), plans: ck('plans'), groups: ck('groups'), table: ck('table'), perPoint: ck('perPoint'),
           showUnchecked: ck('showUnchecked'), groupPhotos: ck('groupPhotosAll') ? Infinity : Math.max(0, Math.min(maxGroupPhotos, Math.round(+val('groupPhotos') || 0))), pointPhotos: Math.min(2, +val('pointPhotos')),
-          org: val('org').trim(), marker: +val('marker'), planPaper: val('planPaper') || 'A4', planDpi: +val('planDpi') || 150, views: ck('views'),
+          org: val('org').trim(), marker: +val('marker'), arrowMode: val('arrowMode') || 'one', arrowColor: val('arrowColor') || '#000000', previewPlans: ck('previewPlans'), planPaper: val('planPaper') || 'A4', planDpi: +val('planDpi') || 150, views: ck('views'),
           sort: val('sort'), floorIds: c.floorIds,
           filter: { cats: c.cats, sevs: c.sevs.length === sevs.size + 1 ? [] : c.sevs, sort: val('sort') },
           testOpts: { plans: ck('tPlans'), criteria: ck('tCriteria'), includeEmpty: ck('tEmpty') },
@@ -415,6 +417,16 @@ export async function exportDialog(projectId, initialFmt = 'word') {
         await db.setMeta('exportPrefs', { ...saved, ...keep, [fmt === 'pdf' ? 'coverPdf' : 'coverWord']: opts.cover, lastFormat: fmt,
           cats: c.cats, testsOn: c.testsOn, splitMode: c.mode, testMerge: c.testMerge, tPlans: testOpts.plans, tCriteria: testOpts.criteria, tEmpty: testOpts.includeEmpty });
         await db.setMeta('orgName', opts.org);
+        SNAP?.config?.({ callout: { mode: opts.arrowMode, color: opts.arrowColor } });
+        // look over each model picture first (zoom / turn), then build the file
+        if (opts.previewPlans && SNAP?.preview && (opts.plans || (testsOn && testOpts.plans))) {
+          const tplSev = (d) => { const t = project.templates[d.type]; const f = fieldByRole(t, 'severity'); const v = f ? d.data?.[f.key] : ''; return v && severityInfo(t, v) ? v : '__none'; };
+          const sevCol = (d) => { const t = project.templates[d.type]; const f = fieldByRole(t, 'severity'); const v = f ? d.data?.[f.key] : ''; return (v && severityInfo(t, v)?.color) || '#64748b'; };
+          const shown = defects.filter(d => c.cats.includes(catOf(project, d)) && c.sevs.includes(tplSev(d)));
+          const pics = floors.filter(f => opts.floorIds.includes(f.id)).map(f => ({ floor: f, items: shown.filter(d => d.floorId === f.id).map(d => ({ d, no: d.no, color: sevCol(d) })) }));
+          const ok = await SNAP.preview(pics, { aspect: MODEL_ASPECT, markerScale: opts.marker });
+          if (!ok) return false;
+        }
         $('#expProg', b).style.display = '';
         $$('.modal-foot button', b.parentElement).forEach(x => x.disabled = true);
         const prog = (msg, frac) => { $('#expMsg', b).textContent = msg; if (frac != null) $('#expBar', b).style.width = Math.round(frac * 100) + '%'; };

@@ -750,3 +750,11 @@ body:has(.ws) { overflow: hidden; }
 .tsc-slot select { flex: 1 1 100%; font-size: 12px; }
 .tsc-more summary { cursor: pointer; font-size: 12px; color: #475569; margin: 4px 0; }
 #tscBar .tsc-xyz { font-size: 12px; } #tscBar .tsc-xyz input { width: 74px; flex: 0 0 74px; }
+
+/* export: look over each model picture */
+.xp-prev .xp-top { display: flex; gap: 10px; align-items: baseline; margin-bottom: 6px; }
+.xp-img { position: relative; border: 1px solid #d0d7e2; border-radius: 8px; overflow: hidden; background: #eef1f6; cursor: grab; touch-action: none; user-select: none; }
+.xp-img:active { cursor: grabbing; }
+.xp-img img { display: block; width: 100%; height: auto; pointer-events: none; }
+.xp-wait { position: absolute; right: 8px; top: 8px; background: rgba(255,255,255,.9); border-radius: 6px; padding: 2px 8px; font-size: 12px; }
+.xp-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
