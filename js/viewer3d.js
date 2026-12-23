@@ -219,6 +219,7 @@ export class Viewer {
       const W = this.walk; this.walk = null;
       window.removeEventListener('keydown', W.kd); window.removeEventListener('keyup', W.ku); window.removeEventListener('blur', W.bl);
       this.canvas.removeEventListener('pointerdown', W.pd); window.removeEventListener('pointermove', W.pm); window.removeEventListener('pointerup', W.pu);
+      this.camera.fov = W.fov || 45; this.camera.updateProjectionMatrix();
       const dir = new THREE.Vector3(); this.camera.getWorldDirection(dir);
       this.controls.target.copy(this.camera.position).add(dir.multiplyScalar(4));
       this.controls.enabled = true; this.host.classList.remove('walking');
@@ -232,23 +233,29 @@ export class Viewer {
     const back = new THREE.Vector3(this.camera.position.x - t.x, 0, this.camera.position.z - t.z);
     if (back.lengthSq() < 1e-6) back.set(0, 0, 1);
     back.normalize();
-    let c = t.clone(), fy = null;
-    // try straight back first, then to the sides / behind, nearer and nearer, until there is a floor with no wall in between
-    search: for (const dist of [3.5, 2.2, 1.2]) for (const ang of [0, 0.6, -0.6, 1.57, -1.57, 3.14]) {
-      const d = back.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), ang);
-      const q = t.clone().add(d.clone().multiplyScalar(dist));
+    // pick the most open spot near it (rays all round at eye height), so the walk never starts boxed in by walls
+    const up = new THREE.Vector3(0, 1, 0);
+    let c = t.clone(), fy = null, best = -1, bestYaw = null;
+    for (const dist of [0, 3, 6]) for (let k = 0; k < (dist ? 8 : 1); k++) {
+      const d = back.clone().applyAxisAngle(up, k * Math.PI / 4);
+      const q = t.clone().add(d.multiplyScalar(dist));
       const y = this.floorBelow(new THREE.Vector3(q.x, t.y, q.z), 0.5, 200);
       if (y == null) continue;
-      const from = new THREE.Vector3(t.x, y + 1.2, t.z), to = new THREE.Vector3(q.x, y + 1.2, q.z);
-      const wall = this.walkHits(from, to.clone().sub(from).normalize(), from.distanceTo(to) + 0.4);
-      if (wall.length && wall[0].distance > 0.3) continue;
-      c = q; fy = y; break search;
+      const o = new THREE.Vector3(q.x, y + eye, q.z);
+      let sum = 0, mn = Infinity, far = 0, farYaw = 0;
+      for (let j = 0; j < 8; j++) {
+        const r = back.clone().applyAxisAngle(up, j * Math.PI / 4);
+        const hh = this.walkHits(o, r, 15); const L = hh.length ? hh[0].distance : 15;
+        sum += L; mn = Math.min(mn, L); if (L > far) { far = L; farYaw = Math.atan2(-r.x, -r.z); }
+      }
+      const score = mn < 0.6 ? sum * 0.2 : sum + (dist === 0 ? 2 : 0);
+      if (score > best) { best = score; c = q; fy = y; bestYaw = Math.abs(Math.atan2(-(t.x - q.x), -(t.z - q.z))) > 0 && dist ? Math.atan2(-(t.x - q.x), -(t.z - q.z)) : farYaw; if (far < 3) bestYaw = farYaw; }
     }
     if (fy == null) { c = t.clone(); fy = this.floorBelow(c, 0.5, 200); }
     if (fy == null) fy = b.isEmpty() ? 0 : b.min.y;
-    const W = this.walk = { eye, yaw: Math.atan2(-(t.x - c.x), -(t.z - c.z)) || Math.atan2(-dir.x, -dir.z), pitch: 0, keys: new Set(), feet: fy, t: performance.now(), tg: 0, go: null };
+    const W = this.walk = { eye, yaw: bestYaw ?? Math.atan2(-dir.x, -dir.z), pitch: 0, fov: this.camera.fov, keys: new Set(), feet: fy, t: performance.now(), tg: 0, go: null };
     this.camera.position.set(c.x, fy + eye, c.z);
-    this.camera.near = 0.05; this.camera.updateProjectionMatrix();
+    this.camera.near = 0.05; this.camera.fov = 70; this.camera.updateProjectionMatrix();
     this.controls.enabled = false; this.host.classList.add('walking');
     const KEYS = { KeyW: 'f', ArrowUp: 'f', KeyS: 'b', ArrowDown: 'b', KeyA: 'l', KeyD: 'r', ArrowLeft: 'tl', ArrowRight: 'tr', KeyQ: 'dn', KeyE: 'up', PageDown: 'dn', PageUp: 'up', ShiftLeft: 'fast', ShiftRight: 'fast' };
     W.kd = (e) => { if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) return; const k = KEYS[e.code]; if (!k) return; e.preventDefault(); this.walkKey(k, true); };
@@ -276,11 +283,21 @@ export class Viewer {
     if (hit.normal && hit.normal.y > 0.6) { feet = p.y; xz = p; }
     else {
       const back = new THREE.Vector3(cam.x - p.x, 0, cam.z - p.z); if (back.lengthSq() < 1e-6) back.set(0, 0, 1);
-      xz = p.clone().add(back.setLength(0.8));
+      let L = 1.8; const hb = this.walkHits(new THREE.Vector3(p.x, p.y, p.z).add(back.clone().setLength(0.05)), back.clone().normalize(), 2.2);
+      if (hb.length) L = Math.max(0.6, Math.min(L, hb[0].distance - 0.4));
+      xz = p.clone().add(back.setLength(L));
       feet = this.floorBelow(new THREE.Vector3(xz.x, Math.max(p.y, W.feet), xz.z), 0.6, 4) ?? W.feet;
       W.yaw = Math.atan2(-(p.x - xz.x), -(p.z - xz.z));
     }
-    W.go = { from: cam.clone(), to: new THREE.Vector3(xz.x, feet + W.eye, xz.z), feet, t0: performance.now(), ms: Math.min(2200, 300 + cam.distanceTo(p) * 220) };
+    // keep clear of walls: 0.6 m all round, 1.5 m ahead (so the view is not filled by a wall)
+    const to = new THREE.Vector3(xz.x, feet + W.eye, xz.z), upv = new THREE.Vector3(0, 1, 0);
+    const ahead = new THREE.Vector3(-Math.sin(W.yaw), 0, -Math.cos(W.yaw));
+    for (let j = 0; j < 8; j++) {
+      const r = ahead.clone().applyAxisAngle(upv, j * Math.PI / 4), need = j === 0 ? 1.5 : 0.6;
+      const hh = this.walkHits(to.clone().add(new THREE.Vector3(0, -0.5, 0)), r, need);
+      if (hh.length) to.add(r.clone().multiplyScalar(-(need - hh[0].distance)));
+    }
+    W.go = { from: cam.clone(), to, feet, t0: performance.now(), ms: Math.min(2200, 300 + cam.distanceTo(p) * 220) };
     this.request();
   }
   // stand 2.5 m from a point, looking at it (e.g. an item chosen from the list)
