@@ -14,6 +14,7 @@ import './keypad.js';
 import { CT_TEST, contourObject, ctSummary, contourPng, surveyOf, fit3, levelAt3 } from './contour3d.js';
 import { sgn } from './topo.js';
 import * as TSC from './tscrack3d.js';
+import { clientLinksDialog } from './clientlinks.js';
 
 const ICON = {
   select: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3l14 8-6 1.5L10 19z"/></svg>',
@@ -231,7 +232,7 @@ function renderShell() {
   sync.renderStatus();
   if ($('#btnAuth')) $('#btnAuth').onclick = () => {
     const rerender = async () => { const cam = S.viewer?.getCam(); renderShell(); await loadModels(false); if (cam) S.viewer.setCam(cam, false); if (S.mode === 'overview') renderDash(); };
-    if (canEdit()) { sync.logout(); S.tool = 'select'; rerender(); }
+    if (canEdit()) { sync.logout(); S.tool = 'select'; if (sync.REMOTE) { location.hash = '#/'; return; } rerender(); }
     else editLogin(rerender);
   };
   $('#btnMore').onclick = (e) => dropdown(e.currentTarget, [
@@ -239,6 +240,7 @@ function renderShell() {
       { label: '✎ แก้ไขข้อมูลโครงการ', fn: () => projectDialog(P(), () => { renderTitle(); refreshAll(); }) },
       { label: '#  เรียงเลขลำดับใหม่ทั้งโครงการ (1…n)', fn: renumber },
       { label: '🔑 จัดการรหัสผ่าน', fn: () => keysDialog() },
+      ...(sync.REMOTE ? [{ label: '👁 ลิงก์ให้ลูกค้าดู (ดูได้เฉพาะโครงการนี้)', fn: () => clientLinksDialog(P()) }] : []),
       { label: '⤒ นำเข้ารายการเข้าโครงการนี้ (ไฟล์ .json)', fn: importItems },
       ...importBatches().map(b => ({ label: `↶ ลบชุดที่นำเข้า “${b.name}” (${b.n} รายการ)`, fn: () => removeBatch(b) })),
       '-'] : []),

@@ -8,6 +8,7 @@
  *   4) Deploy > New deployment > Web app   Execute as: Me  •  Who has access: Anyone
  *   5) คัดลอก Web app URL ใส่ใน js/config.js
  * รหัสเพิ่มเติม (สูงสุด 5 รหัส) เพิ่ม/ลบได้จากในแอป เมนู ⋯ → จัดการรหัสผ่าน
+ * การดูข้อมูลต้องใช้รหัสของทีม ส่วนลูกค้าเข้าดูผ่าน “ลิงก์ลูกค้า” ที่เห็นได้เฉพาะโครงการเดียว (สร้าง/ยกเลิกในแอป เมนู ⋯)
  */
 
 const FIRST_KEY = '';
@@ -103,12 +104,77 @@ function out_(obj) {
 function index_() { return readJson_(root_(), 'index.json') || { projects: {} }; }
 function projFile_(id) { return 'p_' + id + '.json'; }
 
-// ------------------------------------------------------------------ read (anyone)
+// ------------------------------------------------------------------ client view links
+// One link = one project, view only. The token is a long random string kept in Script Properties;
+// a link works until it is cancelled from the app (no expiry).
+function shares_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('SHARES') || '[]'); } catch (e) { return []; }
+}
+function saveShares_(a) { PropertiesService.getScriptProperties().setProperty('SHARES', JSON.stringify(a)); }
+function shareBy_(token) {
+  if (!token || String(token).length < 40) return null;
+  return shares_().find(x => x.token === String(token)) || null;
+}
+const SHARE_FLOOR_KEYS = ['id', 'projectId', 'name', 'format', 'unit', 'upAxis', 'tf', 'shift', 'blobIds', 'gz', 'ref', 'marks', 'levels', 'points', 'pointsShown', 'visible'];
+// what a client sees: the models and the damage records only (no tests, notes, contour, survey data or names of staff)
+function shareView_(pf) {
+  const pr = pf.project || {};
+  const floors = {}, defects = {};
+  Object.keys(pf.floors || {}).forEach(id => {
+    const f = pf.floors[id], o = {};
+    SHARE_FLOOR_KEYS.forEach(k => { if (f[k] !== undefined) o[k] = f[k]; });
+    floors[id] = o;
+  });
+  Object.keys(pf.defects || {}).forEach(id => {
+    const d = pf.defects[id];
+    if (!d || d.layer === 'test' || !floors[d.floorId]) return;
+    defects[id] = { id: d.id, floorId: d.floorId, no: d.no, type: d.type, shape: d.shape, pts: d.pts, data: d.data || {}, photoIds: d.photoIds || [] };
+  });
+  return {
+    project: { id: pr.id, name: pr.name, templates: pr.templates, floorOrder: pr.floorOrder },
+    floors: floors, defects: defects, version: pf.version,
+  };
+}
+function shareBlobOk_(sh, blobId) {
+  if (!blobId) return false;
+  const cache = CacheService.getScriptCache(), ck = 'sb:' + sh.id;
+  let ids = null;
+  try { ids = JSON.parse(cache.get(ck) || 'null'); } catch (e) { ids = null; }
+  if (!ids) {
+    const pf = readJson_(sub_('projects'), projFile_(sh.pid));
+    if (!pf) return false;
+    const v = shareView_(pf);
+    ids = [];
+    Object.keys(v.floors).forEach(id => (v.floors[id].blobIds || []).forEach(b => ids.push(b)));
+    Object.keys(v.defects).forEach(id => (v.defects[id].photoIds || []).forEach(b => ids.push(b)));
+    try { cache.put(ck, JSON.stringify(ids), 300); } catch (e) { /* too large to cache */ }
+  }
+  return ids.indexOf(blobId) >= 0;
+}
+function blobOut_(id) {
+  const it = sub_('blobs').getFilesByName(id);
+  if (!it.hasNext()) return out_({ missing: true });
+  const b = it.next().getBlob();
+  return out_({ mime: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) });
+}
+
+// ------------------------------------------------------------------ read (team password, or a client link for its one project)
 function doGet(e) {
   try {
     const p = e.parameter || {};
+    if (p.action === 'ping') return out_({ ok: true, app: 'inspect-recorder-3d' });
+    if (p.s) {
+      const sh = shareBy_(p.s);
+      if (!sh) return out_({ error: 'share' });
+      if (p.action === 'share') {
+        const pf = readJson_(sub_('projects'), projFile_(sh.pid));
+        return out_(pf && pf.project ? shareView_(pf) : { missing: true });
+      }
+      if (p.action === 'blob') return shareBlobOk_(sh, String(p.id || '')) ? blobOut_(String(p.id)) : out_({ error: 'share' });
+      return out_({ error: 'share' });
+    }
+    if (!who_(p.key)) return out_({ error: 'auth' });
     switch (p.action) {
-      case 'ping': return out_({ ok: true, app: 'inspect-recorder-3d' });
       case 'index': return out_(index_());
       case 'version': {
         const ent = index_().projects[p.id];
@@ -118,12 +184,7 @@ function doGet(e) {
         const pf = readJson_(sub_('projects'), projFile_(p.id));
         return out_(pf || { missing: true });
       }
-      case 'blob': {
-        const it = sub_('blobs').getFilesByName(p.id);
-        if (!it.hasNext()) return out_({ missing: true });
-        const b = it.next().getBlob();
-        return out_({ mime: b.getContentType(), data: Utilities.base64Encode(b.getBytes()) });
-      }
+      case 'blob': return blobOut_(p.id);
     }
     return out_({ error: 'unknown action' });
   } catch (err) {
@@ -154,6 +215,21 @@ function doPost(e) {
         // files are moved to the backup folder instead of being deleted at once
         const folder = sub_('blobs'), bk = sub_('backup');
         (body.ids || []).forEach(id => { const it = folder.getFilesByName(id); while (it.hasNext()) it.next().moveTo(bk); });
+        return out_({ ok: true });
+      }
+      case 'shares': return out_({ ok: true, shares: shares_().filter(x => !body.pid || x.pid === body.pid) });
+      case 'addShare': {
+        const pid = String(body.pid || ''), name = String(body.name || '').trim().slice(0, 80);
+        if (!pid || !index_().projects[pid]) return out_({ error: 'ไม่พบโครงการนี้ในระบบกลาง' });
+        const a = shares_();
+        if (a.length >= 200) return out_({ error: 'มีลิงก์ลูกค้าครบ 200 ลิงก์แล้ว ยกเลิกลิงก์ที่ไม่ใช้ก่อน' });
+        const sh = { id: Utilities.getUuid().slice(0, 8), token: (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, ''), pid: pid, name: name || 'ลูกค้า', createdAt: Date.now(), by: me.name };
+        a.push(sh); saveShares_(a);
+        return out_({ ok: true, share: sh });
+      }
+      case 'delShare': {
+        saveShares_(shares_().filter(x => x.id !== body.id));
+        try { CacheService.getScriptCache().remove('sb:' + body.id); } catch (e) { /* */ }
         return out_({ ok: true });
       }
       case 'keys': return out_({ ok: true, keys: keys_().map(k => ({ id: k.id, name: k.name, createdAt: k.createdAt, me: k.id === me.id })) });

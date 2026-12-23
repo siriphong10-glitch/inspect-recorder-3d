@@ -74,7 +74,7 @@ export class Viewer {
     this.resize();
   }
 
-  destroy() { this.ro.disconnect(); cancelAnimationFrame(this.raf); this.controls.dispose(); this.renderer.dispose(); this.dead = true; }
+  destroy() { this.setWalk(false); this.ro.disconnect(); cancelAnimationFrame(this.raf); this.controls.dispose(); this.renderer.dispose(); this.dead = true; }
   setLowPower(on) {
     this.lowPower = on;
     this.renderer.setPixelRatio(on ? 1 : Math.min(window.devicePixelRatio || 1, 2));
@@ -91,7 +91,7 @@ export class Viewer {
   request() { if (!this.raf && !this.dead) this.raf = requestAnimationFrame(() => this.frame()); }
   frame() {
     this.raf = null;
-    const moved = this.controls.update();
+    const moved = this.walk ? this.walkStep() : this.controls.update();
     if (this.anim) { const done = this.anim(); if (done) this.anim = null; }
     this.sun.position.copy(this.camera.position).add(new THREE.Vector3(10, 30, 10)); this.sun.target.position.copy(this.controls.target);
     this.renderer.render(this.scene, this.camera);
@@ -198,6 +198,149 @@ export class Viewer {
     const dir = this.camera.position.clone().sub(this.controls.target);
     const L = dist || Math.min(Math.max(dir.length(), 3), 14);
     this.animateTo(worldPt.clone().add(dir.setLength(L)), worldPt.clone());
+  }
+
+  // ------------------------------------------------------------ first-person walk (eye at 1.6 m above the floor)
+  // drag = look around • W/S or ↑/↓ = forward/back • A/D = step sideways • ←/→ = turn • Q/E = down/up • Shift = faster
+  // click a floor = walk there • the eye follows floors and steps (rays straight down), walls stop you
+  walkHits(origin, dir, far) {
+    this.raycaster.set(origin, dir); this.raycaster.far = far; this.raycaster.params.Points.threshold = 0.04;
+    const h = this.raycaster.intersectObjects(this.pickables(), false);
+    this.raycaster.far = Infinity;
+    return h;
+  }
+  floorBelow(p, from = 0.6, far = 6) {
+    const h = this.walkHits(new THREE.Vector3(p.x, p.y + from, p.z), new THREE.Vector3(0, -1, 0), far + from);
+    return h.length ? h[0].point.y : null;
+  }
+  setWalk(on, eye = 1.6) {
+    if (!!on === !!this.walk) return;
+    if (!on) {
+      const W = this.walk; this.walk = null;
+      window.removeEventListener('keydown', W.kd); window.removeEventListener('keyup', W.ku); window.removeEventListener('blur', W.bl);
+      this.canvas.removeEventListener('pointerdown', W.pd); window.removeEventListener('pointermove', W.pm); window.removeEventListener('pointerup', W.pu);
+      const dir = new THREE.Vector3(); this.camera.getWorldDirection(dir);
+      this.controls.target.copy(this.camera.position).add(dir.multiplyScalar(4));
+      this.controls.enabled = true; this.host.classList.remove('walking');
+      this.request(); return;
+    }
+    const dir = new THREE.Vector3(); this.camera.getWorldDirection(dir);
+    // start on the floor under the point being looked at (or the middle of what is shown)
+    // start a few metres back from the point being looked at (or the middle of what is shown), on the floor below, facing it
+    let t = this.controls.target.clone();
+    const b = this.bounds(); if (!b.isEmpty() && !b.containsPoint(t)) t = b.getCenter(new THREE.Vector3());
+    const back = new THREE.Vector3(this.camera.position.x - t.x, 0, this.camera.position.z - t.z);
+    if (back.lengthSq() < 1e-6) back.set(0, 0, 1);
+    back.normalize();
+    let c = t.clone(), fy = null;
+    // try straight back first, then to the sides / behind, nearer and nearer, until there is a floor with no wall in between
+    search: for (const dist of [3.5, 2.2, 1.2]) for (const ang of [0, 0.6, -0.6, 1.57, -1.57, 3.14]) {
+      const d = back.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), ang);
+      const q = t.clone().add(d.clone().multiplyScalar(dist));
+      const y = this.floorBelow(new THREE.Vector3(q.x, t.y, q.z), 0.5, 200);
+      if (y == null) continue;
+      const from = new THREE.Vector3(t.x, y + 1.2, t.z), to = new THREE.Vector3(q.x, y + 1.2, q.z);
+      const wall = this.walkHits(from, to.clone().sub(from).normalize(), from.distanceTo(to) + 0.4);
+      if (wall.length && wall[0].distance > 0.3) continue;
+      c = q; fy = y; break search;
+    }
+    if (fy == null) { c = t.clone(); fy = this.floorBelow(c, 0.5, 200); }
+    if (fy == null) fy = b.isEmpty() ? 0 : b.min.y;
+    const W = this.walk = { eye, yaw: Math.atan2(-(t.x - c.x), -(t.z - c.z)) || Math.atan2(-dir.x, -dir.z), pitch: 0, keys: new Set(), feet: fy, t: performance.now(), tg: 0, go: null };
+    this.camera.position.set(c.x, fy + eye, c.z);
+    this.camera.near = 0.05; this.camera.updateProjectionMatrix();
+    this.controls.enabled = false; this.host.classList.add('walking');
+    const KEYS = { KeyW: 'f', ArrowUp: 'f', KeyS: 'b', ArrowDown: 'b', KeyA: 'l', KeyD: 'r', ArrowLeft: 'tl', ArrowRight: 'tr', KeyQ: 'dn', KeyE: 'up', PageDown: 'dn', PageUp: 'up', ShiftLeft: 'fast', ShiftRight: 'fast' };
+    W.kd = (e) => { if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) return; const k = KEYS[e.code]; if (!k) return; e.preventDefault(); this.walkKey(k, true); };
+    W.ku = (e) => { const k = KEYS[e.code]; if (k) this.walkKey(k, false); };
+    W.bl = () => { W.keys.clear(); };
+    let drag = null;
+    W.pd = (e) => { drag = { x: e.clientX, y: e.clientY, id: e.pointerId }; };
+    W.pm = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const k = e.pointerType === 'touch' ? 0.006 : 0.004;
+      W.yaw += (e.clientX - drag.x) * k; W.pitch = Math.max(-1.45, Math.min(1.45, W.pitch + (e.clientY - drag.y) * k));
+      drag.x = e.clientX; drag.y = e.clientY; W.go = null; this.request();
+    };
+    W.pu = (e) => { if (drag && e.pointerId === drag.id) drag = null; };
+    window.addEventListener('keydown', W.kd); window.addEventListener('keyup', W.ku); window.addEventListener('blur', W.bl);
+    this.canvas.addEventListener('pointerdown', W.pd); window.addEventListener('pointermove', W.pm); window.addEventListener('pointerup', W.pu);
+    this.request();
+  }
+  walkKey(k, down) { if (!this.walk) return; down ? this.walk.keys.add(k) : this.walk.keys.delete(k); if (down) this.walk.go = null; this.request(); }
+  // walk to a picked point: a floor → stand on it; a wall / column → stop in front of it, facing it
+  walkTo(hit) {
+    const W = this.walk; if (!W || !hit) return;
+    const p = hit.point.clone(), cam = this.camera.position;
+    let feet, xz;
+    if (hit.normal && hit.normal.y > 0.6) { feet = p.y; xz = p; }
+    else {
+      const back = new THREE.Vector3(cam.x - p.x, 0, cam.z - p.z); if (back.lengthSq() < 1e-6) back.set(0, 0, 1);
+      xz = p.clone().add(back.setLength(0.8));
+      feet = this.floorBelow(new THREE.Vector3(xz.x, Math.max(p.y, W.feet), xz.z), 0.6, 4) ?? W.feet;
+      W.yaw = Math.atan2(-(p.x - xz.x), -(p.z - xz.z));
+    }
+    W.go = { from: cam.clone(), to: new THREE.Vector3(xz.x, feet + W.eye, xz.z), feet, t0: performance.now(), ms: Math.min(2200, 300 + cam.distanceTo(p) * 220) };
+    this.request();
+  }
+  // stand 2.5 m from a point, looking at it (e.g. an item chosen from the list)
+  walkLook(pt) {
+    const W = this.walk; if (!W) return;
+    const cam = this.camera.position;
+    const back = new THREE.Vector3(cam.x - pt.x, 0, cam.z - pt.z); if (back.lengthSq() < 1e-6) back.set(0, 0, 1);
+    const xz = pt.clone().add(back.setLength(2.5));
+    let feet = this.floorBelow(new THREE.Vector3(xz.x, pt.y + 0.5, xz.z), 0.6, 4);
+    if (feet == null) feet = this.floorBelow(new THREE.Vector3(pt.x, pt.y + 0.5, pt.z), 0.6, 4) ?? pt.y - 1.2;
+    const to = new THREE.Vector3(xz.x, feet + W.eye, xz.z), d = pt.clone().sub(to);
+    W.yaw = Math.atan2(-d.x, -d.z); W.pitch = Math.max(-1.2, Math.min(1.2, Math.atan2(d.y, Math.hypot(d.x, d.z))));
+    W.go = { from: cam.clone(), to, feet, t0: performance.now(), ms: 700 };
+    this.request();
+  }
+  walkStep() {
+    const W = this.walk, now = performance.now(), dt = Math.min(0.06, (now - W.t) / 1000); W.t = now;
+    const cam = this.camera.position, K = W.keys;
+    let busy = false;
+    if (W.go) {
+      const k = Math.min(1, (now - W.go.t0) / W.go.ms), e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      cam.lerpVectors(W.go.from, W.go.to, e);
+      if (k >= 1) { W.feet = W.go.feet; W.go = null; this.scheduleOcclusion(); } else busy = true;
+    } else if (K.size && !(K.size === 1 && K.has('fast'))) {
+      busy = true;
+      if (K.has('tl')) W.yaw += 1.6 * dt;
+      if (K.has('tr')) W.yaw -= 1.6 * dt;
+      const sp = (K.has('fast') ? 4 : 1.4) * dt;
+      const fw = new THREE.Vector3(-Math.sin(W.yaw), 0, -Math.cos(W.yaw)), rt = new THREE.Vector3(Math.cos(W.yaw), 0, -Math.sin(W.yaw));
+      const mv = new THREE.Vector3();
+      if (K.has('f')) mv.add(fw); if (K.has('b')) mv.sub(fw); if (K.has('r')) mv.add(rt); if (K.has('l')) mv.sub(rt);
+      if (mv.lengthSq() > 0) {
+        mv.setLength(sp);
+        // walls: a ray at knee and chest height along the move
+        if (now - (W.tw || 0) > 90 || W.wallDir?.dot(mv) <= 0) {
+          W.tw = now; W.wallDir = mv.clone().normalize();
+          const feetY = cam.y - W.eye;
+          W.blocked = [0.7, 1.3].some(hgt => { const h = this.walkHits(new THREE.Vector3(cam.x, feetY + hgt, cam.z), W.wallDir, 0.45); return h.length > 0; });
+        }
+        if (!W.blocked) cam.add(mv);
+      }
+      if (K.has('up')) { cam.y += 1.5 * dt; W.feet = cam.y - W.eye; }
+      if (K.has('dn')) { cam.y -= 1.5 * dt; W.feet = cam.y - W.eye; }
+      // floors and steps (up to 0.6 m) under the feet
+      if (!K.has('up') && !K.has('dn') && now - W.tg > 100) {
+        W.tg = now;
+        const fy = this.floorBelow(new THREE.Vector3(cam.x, cam.y - W.eye, cam.z), 0.6, 3);
+        if (fy != null) W.feet = fy;
+      }
+      const ty = W.feet + W.eye;
+      if (!K.has('up') && !K.has('dn')) cam.y += (ty - cam.y) * Math.min(1, dt * 10);
+      if (Math.abs(cam.y - ty) > 0.005) busy = true;
+    }
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.set(W.pitch, W.yaw, 0);
+    const dir = new THREE.Vector3(); this.camera.getWorldDirection(dir);
+    this.controls.target.copy(cam).add(dir.multiplyScalar(2));
+    if (busy) { this.moving = true; this.host.classList.add('moving'); }
+    else if (this.moving) { this.moving = false; this.host.classList.remove('moving'); this.scheduleOcclusion(); }
+    return busy;
   }
 
   // ------------------------------------------------------------ section cut (horizontal, keeps what is below)

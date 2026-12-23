@@ -27,8 +27,16 @@ const PIN_LOGO = `<svg width="22" height="22" viewBox="0 0 24 24"><path d="M12 2
 
 // ---------------- router ----------------
 async function route() {
+  // client link: one project, view only — nothing else of the app is reachable from here
+  const sm = location.hash.match(/^#\/s\/([0-9a-f]{40,})/i) || (sync.isShare() ? [null, null] : null);
+  if (sm) {
+    const { openClientView } = await import('./clientview.js');
+    openClientView(app, sm[1]);
+    return;
+  }
   if (handleEditHash()) { renderHome(); return; }
   const m = location.hash.match(/^#\/p\/([\w-]+)/);
+  if (m && sync.REMOTE && !sync.getKey()) { location.hash = '#/'; return; }
   if (m) {
     const { openWorkspace } = await import('./workspace.js');
     const ok = await openWorkspace(app, m[1]);
@@ -43,6 +51,8 @@ window.addEventListener('hashchange', route);
 let lastPull = 0, remoteCounts = {}, homeTimer = null;
 async function renderHome(fromPull = false) {
   document.title = 'Inspect Recorder 3D — โครงการทั้งหมด';
+  if (sync.isShare()) return;
+  if (sync.REMOTE && !sync.getKey()) { renderLocked(); return; }
   const editable = sync.canEdit();
   const projects = (await db.all('projects')).sort((a, b) => b.updatedAt - a.updatedAt);
   const floors = await db.all('floors');
@@ -68,7 +78,7 @@ async function renderHome(fromPull = false) {
       <div class="home-tools">
         <input class="inp" id="q" type="text" placeholder="ค้นหาชื่อ / รหัสโครงการ / ลูกค้า" value="${esc(q0)}">
         <span class="muted" style="margin-left:auto;font-size:13px">${sync.REMOTE
-          ? 'ข้อมูลเก็บไว้ที่ Google Drive ส่วนกลาง — ทุกคนที่มีลิงก์ดูได้ แก้ไขได้เมื่อเข้าสู่ระบบด้วยรหัสผ่าน'
+          ? 'ข้อมูลเก็บไว้ที่ Google Drive ส่วนกลาง — ดูและแก้ไขได้เฉพาะคนที่เข้าสู่ระบบด้วยรหัสของทีม'
           : 'ข้อมูลทั้งหมดเก็บอยู่ในเบราว์เซอร์นี้ — ควรส่งออก “แพ็กข้อมูลโครงการ” เป็นระยะเพื่อสำรอง'}</span>
       </div>
       <div class="cards" id="cards"></div>
@@ -145,6 +155,20 @@ async function renderHome(fromPull = false) {
       toast('เชื่อมต่อระบบกลางไม่ได้ — แสดงข้อมูลที่เคยโหลดไว้ในเครื่อง', 'error', 5000);
     }
   }
+}
+
+// the team's data can only be seen after logging in (clients use their own one-project link)
+function renderLocked() {
+  clearTimeout(homeTimer);
+  app.innerHTML = '';
+  const page = h(`<div class="locked-page"><div class="box">
+    <div class="logo">${PIN_LOGO}</div>
+    <h1>Inspect Recorder <span class="tag3d">3D</span></h1>
+    <p class="muted">เข้าสู่ระบบด้วยรหัสของทีมเพื่อดูและแก้ไขโครงการ</p>
+    <button class="btn primary" id="lkLogin">🔒 เข้าสู่ระบบ</button>
+    <p class="hint">ถ้าคุณได้รับลิงก์จากผู้ตรวจสอบ ให้เปิดจากลิงก์นั้นโดยตรง</p></div></div>`);
+  app.appendChild(page);
+  $('#lkLogin').onclick = () => editLogin(() => renderHome());
 }
 
 export function editLogin(after) {
@@ -304,7 +328,7 @@ async function copyText(text, what) {
   catch { modal({ title: what, body: `<label class="fld"><span>คัดลอกลิงก์นี้</span><input type="text" value="${esc(text)}" readonly onfocus="this.select()"></label>`, actions: [{ label: 'ปิด' }] }); }
 }
 function shareLinks(anchor) {
-  const items = [{ label: '👁 คัดลอกลิงก์สำหรับดู (ไม่ต้องใช้รหัส)', fn: () => copyText(BASE_URL, 'ลิงก์สำหรับดู') }];
+  const items = [{ label: '🔗 คัดลอกลิงก์แอป (ต้องใส่รหัสของทีม)', fn: () => copyText(BASE_URL, 'ลิงก์แอป') }, { label: '👁 ลิงก์ให้ลูกค้าดู — สร้างในหน้าโครงการ เมนู ⋯', fn: () => toast('เปิดโครงการ แล้วเลือกเมนู ⋯ → ลิงก์ให้ลูกค้าดู', 'info', 5000) }];
   if (sync.getKey()) items.push({ label: '✎ คัดลอกลิงก์สำหรับแก้ไข (ใส่รหัสในลิงก์แล้ว)', fn: async () => {
     if (await confirmBox('ลิงก์นี้มีรหัสผ่านของคุณอยู่ในตัว ใครได้ลิงก์ไปจะแก้ไขและลบข้อมูลได้ทันที ส่งให้เฉพาะคนในทีมเท่านั้น (ถ้าลิงก์หลุด ให้ลบรหัสนั้นที่เมนู “จัดการรหัสผ่าน” แล้วลิงก์เดิมจะใช้ไม่ได้)', { ok: 'คัดลอกลิงก์แก้ไข', title: 'ลิงก์สำหรับแก้ไข' }))
       copyText(`${BASE_URL}#edit=${encodeURIComponent(sync.getKey())}`, 'ลิงก์สำหรับแก้ไข');

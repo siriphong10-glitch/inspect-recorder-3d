@@ -30,15 +30,29 @@ function emit() { listeners.forEach(fn => fn()); renderStatus(); }
 export function onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
 // ---------------------------------------------------------------- transport
+// client link mode (#/s/<token>): every read carries the link token instead of a team password
+let shareToken = null;
+export const setShare = (t) => { shareToken = t; };
+export const isShare = () => !!shareToken;
+export class AuthError extends Error {}
 async function apiGet(params) {
   const u = new URL(SCRIPT_URL);
   Object.entries(params).forEach(([k, v]) => u.searchParams.set(k, v));
+  if (shareToken) u.searchParams.set('s', shareToken);
+  else if (editKey) u.searchParams.set('key', editKey);
   const r = await fetch(u, { redirect: 'follow' });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   const j = await r.json();
+  if (j.error === 'auth') { if (editKey) logout(); throw new AuthError('ต้องเข้าสู่ระบบก่อนจึงจะดูข้อมูลได้'); }
+  if (j.error === 'share') throw new AuthError('ลิงก์นี้ถูกยกเลิกแล้ว หรือไม่ถูกต้อง');
   if (j.error) throw new Error(j.error);
   return j;
 }
+export const getShared = () => apiGet({ action: 'share' });
+// client links (team password needed)
+export const listShares = (pid) => apiPost({ action: 'shares', pid }).then(r => r.shares);
+export const addShare = (pid, name) => apiPost({ action: 'addShare', pid, name }).then(r => r.share);
+export const delShare = (id) => apiPost({ action: 'delShare', id });
 async function apiPost(body) {
   const r = await fetch(SCRIPT_URL, { method: 'POST', body: JSON.stringify({ ...body, key: editKey }), redirect: 'follow' });
   if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -240,7 +254,7 @@ export async function uploadProject(pid) {
 // ---------------------------------------------------------------- status pill
 export function statusText() {
   if (!REMOTE) return { cls: 'local', text: 'เก็บในเครื่องนี้', title: 'ยังไม่ได้ตั้งค่าที่เก็บข้อมูลกลาง' };
-  if (!editKey) return { cls: 'view', text: '👁 โหมดดูอย่างเดียว', title: 'กด “เข้าโหมดแก้ไข” เพื่อแก้ไขข้อมูล' };
+  if (!editKey) return { cls: 'view', text: '🔒 ยังไม่ได้เข้าสู่ระบบ', title: 'เข้าสู่ระบบด้วยรหัสของทีมเพื่อดูและแก้ไขข้อมูล' };
   if (state === 'error') return { cls: 'err', text: `⚠ ยังส่งไม่ได้ (${queue.length})`, title: lastError + ' — จะลองส่งใหม่อัตโนมัติ' };
   if (queue.length || state === 'saving') return { cls: 'busy', text: `⟳ กำลังบันทึก… (${queue.length + (sending ? sending.length : 0)})${uploading && uploading.bytes > 1e6 ? ` • ไฟล์ ${(uploading.bytes / 1e6).toFixed(1)} MB` : ''}`, title: 'กำลังส่งข้อมูลขึ้น Google Drive — ห้ามปิดหน้านี้จนกว่าจะบันทึกเสร็จ' };
   return { cls: 'ok', text: '☁ บันทึกขึ้นระบบกลางแล้ว', title: 'ข้อมูลล่าสุดอยู่บน Google Drive แล้ว' };
