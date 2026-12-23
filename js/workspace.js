@@ -176,7 +176,7 @@ function renderShell() {
           <div class="lrow"><input class="inp" id="lfilter" type="text" placeholder="${isTest() ? 'ค้นหารหัส / ชนิดการทดสอบ' : 'ค้นหาเลข / หัวข้อ'}">
           <select class="inp" id="lsort" title="การเรียงรายการ">${(isTest()
             ? [['no', 'เรียงตามรหัส'], ['test', 'จัดกลุ่มตามการทดสอบ']]
-            : [['no', 'เรียงตามเลข'], ['cat', 'จัดกลุ่มตามหมวดงาน'], ['title', 'จัดกลุ่มตามหัวข้อ'], ['model', 'จัดกลุ่มตามโมเดล / พื้นที่']]).map(([v, l]) => `<option value="${v}" ${listSort() === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+            : [['no', 'เรียงตามเลข'], ['cat', 'จัดกลุ่มตามหมวดงาน'], ['title', 'จัดกลุ่มตามหัวข้อ'], ['model', 'จัดกลุ่มตามโมเดล / พื้นที่'], ['level', 'จัดกลุ่มตามชั้น']]).map(([v, l]) => `<option value="${v}" ${listSort() === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
         <div class="dlist" id="dlist"></div>
       </aside>
       <div class="ws-canvas" id="canvas"></div>
@@ -490,6 +490,7 @@ const viewRec = (f) => ({ ...f, unitScale: UNITS[f.unit || 'm']?.[1] || 1, visib
 
 function selectFloor(id, fit = false) {
   const was = S.floorId;
+  if (was !== id && S.level) { S.level = null; S.cut = null; S.cutLo = null; S.viewer?.setCut(null); }
   S.floorId = id;
   if (S.floors.length > 1 && was !== id) {
     const wasSolo = localStorage.getItem(soloKey()) === '1' || !placedOk(S.floors.find(x => x.id === was));
@@ -847,7 +848,8 @@ function groupHead(box, g) {
 function renderList() {
   if (isTest()) return renderTestList();
   const box = $('#dlist');
-  const all = scopeItems();
+  let all = scopeItems();
+  if (S.level && listScope() === 'floor') all = all.filter(d => levelOf(d)?.id === S.level);
   const wide = listScope() === 'all';
   const dups = dupNumbers(S.defects.map(d => d.no));
   $('#lcount').innerHTML = esc(`${all.length} จุด${wide ? ` • ${new Set(all.map(d => d.floorId)).size} โมเดล` : ''}`) + (dups.size ? ` <span class="dupnote" title="${esc([...dups].join(', '))}">• เลขซ้ำ ${dups.size}</span>` : '');
@@ -860,6 +862,7 @@ function renderList() {
   const groups = mode === 'cat' ? groupList(list, workCat, (d, k) => k, catOrder)
     : mode === 'title' ? groupList(list, (d) => groupKey(P(), d), (d) => defectTitle(P(), d))
     : mode === 'model' ? groupList(list, (d) => d.floorId, (d) => floorName(d.floorId) || 'ไม่ระบุโมเดล', (d) => S.floors.findIndex(f => f.id === d.floorId))
+    : mode === 'level' ? groupList(list, (d) => d.floorId + '|' + (levelOf(d)?.id || ''), (d) => `${wide ? floorName(d.floorId) + ' · ' : ''}${levelOf(d)?.name || 'ยังไม่กำหนดระดับชั้น'}`, (d) => S.floors.findIndex(f => f.id === d.floorId) * 1000 + (levelOf(d) ? levelsOf(S.floors.find(f => f.id === d.floorId)).findIndex(l => l.id === levelOf(d).id) : 999))
       : [{ label: '', items: list }];
   for (const g of groups) {
     if (g.label) groupHead(box, g);
@@ -867,7 +870,7 @@ function renderList() {
     const tpl = tplOf(d);
     const col = defectColor(P(), d);
     const elf = fieldByRole(tpl, 'element'), sf = fieldByRole(tpl, 'severity');
-    const meta = [wide ? floorName(d.floorId) : '', elf && d.data?.[elf.key], sf && d.data?.[sf.key], d.photoIds?.length ? `📷 ${d.photoIds.length}` : ''].filter(Boolean).join(' • ');
+    const meta = [wide ? floorName(d.floorId) : '', levelOf(d)?.name, elf && d.data?.[elf.key], sf && d.data?.[sf.key], d.photoIds?.length ? `📷 ${d.photoIds.length}` : ''].filter(Boolean).join(' • ');
     const it = h(`<div class="ditem ${d.id === S.selectedId ? 'on' : ''}">
       <span class="badge ${d.shape !== 'point' ? 'area' : ''} ${dups.has(normNo(d.no)) ? 'dup' : ''}" style="background:${col};color:${textOn(col)}" ${dups.has(normNo(d.no)) ? 'title="เลขซ้ำกับจุดอื่น"' : ''}>${esc(d.no)}</span>
       <div class="txt"><div class="t1">${esc(defectTitle(P(), d))}</div><div class="t2">${esc(meta || TYPE_LABELS[d.type])}</div></div></div>`);
@@ -922,12 +925,13 @@ function renderTools() {
   const views = `
     <span class="seg vseg" id="vSeg"><button data-view="iso" title="มุมมอง 3 มิติ (1)">3D</button><button data-view="top" title="มองจากด้านบน (2)">บน</button><button data-view="front" title="มองจากทิศใต้ (3)">หน้า</button><button data-view="side" title="มองจากทิศตะวันออก (4)">ข้าง</button></span>
     <button class="btn sm ghost" id="zFit" title="ให้เห็นทุกโมเดล (F)">พอดีจอ</button>
-    <button class="tool ${S.cut != null ? 'on' : ''}" id="tCut" title="ตัดโมเดลตามระดับความสูง เพื่อดูด้านใน / ทีละชั้น">${ICON.cut}<span>ตัดระดับ</span><kbd>X</kbd></button>
+    <button class="tool ${S.cut != null && !S.level ? 'on' : ''} mob-hide" id="tCut" title="ตัดโมเดลตามระดับความสูง เพื่อดูด้านใน">${ICON.cut}<span>ตัดระดับ</span><kbd>X</kbd></button>
+    <button class="tool ${S.level ? 'on' : ''}" id="tLevel" title="เปิดดูทีละชั้น (ตัดบนและล่าง) แล้วปักจุดบนพื้นชั้นนั้นได้">${ICON.layers}<span>${S.level ? esc(curLevel()?.name || 'ทีละชั้น') : 'ทีละชั้น'}</span><kbd>N</kbd></button>
     <span class="cutbox" id="cutBox" style="${S.cut != null ? '' : 'display:none'}"><input type="range" id="cutR" step="0.05"><b id="cutV"></b></span>
     <button class="tool" id="tViews" title="มุมมองที่บันทึกไว้">${ICON.cam}<span>มุมมอง ▾</span></button>
     ${ctPlaced() ? `<button class="tool ${ctShown() ? 'on' : ''}" id="tCt" title="แสดง/ซ่อนผิวระดับและเส้นชั้นความสูง (Contour) บนโมเดล · คลิกบนผิวเพื่ออ่านค่าระดับ"><span class="ct-ic">〰</span><span>Contour</span><kbd>G</kbd></button>` : ''}
     <button class="tool ${S.lowPower ? 'on' : ''}" id="tEco" title="ลดความละเอียดการแสดงผล ให้ลื่นขึ้นบนมือถือ/เครื่องที่สเปกไม่สูง">${ICON.eco}<span>โหมดประหยัด</span></button>`;
-  const labels = `<button class="tool ${S.showLabels ? 'on' : ''}" id="tLabels" title="แสดง/ซ่อนเลขบนหมุด">${ICON.label}<span>${isTest() ? 'แสดงรหัส' : 'แสดงเลข'}</span><kbd>L</kbd></button><button class="tool ${S.hidePins ? 'on' : ''}" id="tPins" title="ซ่อน/แสดงหมุดและป้ายเลขทั้งหมด — เส้นรอยร้าว พื้นที่ และ Contour ยังแสดงอยู่">${ICON.point}<span>${S.hidePins ? 'แสดงหมุด' : 'ซ่อนหมุด'}</span><kbd>H</kbd></button>${isTest() ? '' : `<button class="tool ${S.crackOnly ? 'on' : ''}" id="tCrack" title="ดูเฉพาะแนวรอยร้าว (รายการแบบเส้น) — ซ่อนหมุดและตัวเลขทั้งหมด"><span class="ct-ic">⚡</span><span>เฉพาะรอยร้าว</span><kbd>Y</kbd></button>`}`;
+  const labels = `<button class="tool mob-only" id="tViewMenu" title="ตัวเลือกการแสดงผล">${ICON.label}<span>การแสดงผล ▾</span></button><button class="tool ${S.showLabels ? 'on' : ''} mob-hide" id="tLabels" title="แสดง/ซ่อนเลขบนหมุด">${ICON.label}<span>${isTest() ? 'แสดงรหัส' : 'แสดงเลข'}</span><kbd>L</kbd></button><button class="tool ${S.hidePins ? 'on' : ''} mob-hide" id="tPins" title="ซ่อน/แสดงหมุดและป้ายเลขทั้งหมด — เส้นรอยร้าว พื้นที่ และ Contour ยังแสดงอยู่">${ICON.point}<span>${S.hidePins ? 'แสดงหมุด' : 'ซ่อนหมุด'}</span><kbd>H</kbd></button>${isTest() ? '' : `<button class="tool ${S.crackOnly ? 'on' : ''} mob-hide" id="tCrack" title="ดูเฉพาะแนวรอยร้าว (รายการแบบเส้น) — ซ่อนหมุดและตัวเลขทั้งหมด"><span class="ct-ic">⚡</span><span>เฉพาะรอยร้าว</span><kbd>Y</kbd></button>`}`;
   if (!canEdit()) {
     bar.innerHTML = `${tool('select', 'หมุน/ดู', 'V')}${labels}<span class="tsep"></span>${views}
       <span class="hint" style="margin-left:10px">โหมดดูอย่างเดียว — กด “🔒 เข้าสู่ระบบ” ด้านบนเพื่อแก้ไข</span>`;
@@ -956,6 +960,8 @@ function renderTools() {
   $('#tLabels').onclick = () => { S.showLabels = !S.showLabels; renderTools(); renderPins(); };
   if ($('#tCrack')) $('#tCrack').onclick = toggleCrackOnly;
   $('#tPins').onclick = toggleHidePins;
+  if ($('#tLevel')) $('#tLevel').onclick = (e) => levelMenu(e.currentTarget);
+  $('#tViewMenu').onclick = (e) => viewMenu(e.currentTarget);
   $$('[data-view]', bar).forEach(b => b.onclick = () => S.viewer?.setView(b.dataset.view));
   $('#zFit').onclick = () => S.viewer?.setView('iso');
   $('#tCut').onclick = toggleCut;
@@ -963,7 +969,7 @@ function renderTools() {
   if ($('#tCt')) $('#tCt').onclick = toggleCt;
   $('#tViews').onclick = (e) => viewsMenu(e.currentTarget);
   const r = $('#cutR');
-  r.oninput = () => { S.cut = +r.value; S.viewer?.setCut(S.cut); $('#cutV').textContent = 'EL ' + elOf(S.cut).toFixed(2); renderPins(); };
+  r.oninput = () => { S.cut = +r.value; S.viewer?.setCut(S.cut, S.cutLo ?? null); $('#cutV').textContent = 'EL ' + elOf(S.cut).toFixed(2); renderPins(); };
   updateCutRange();
 }
 
@@ -977,11 +983,12 @@ function updateCutRange() {
   if (!r || !S.viewer) return;
   const b = S.viewer.bounds();
   if (b.isEmpty()) return;
-  r.min = b.min.y.toFixed(2); r.max = (b.max.y + 0.05).toFixed(2);
+  r.min = (S.cutLo != null ? S.cutLo + 0.3 : b.min.y).toFixed(2); r.max = (b.max.y + 0.05).toFixed(2);
   if (S.cut == null) r.value = r.max; else r.value = Math.min(Math.max(S.cut, b.min.y), b.max.y + 0.05);
   if (S.cut != null) $('#cutV').textContent = 'EL ' + elOf(+r.value).toFixed(2);
 }
 function toggleCut() {
+  if (S.level) { setLevel(null); return; }
   if (S.cut == null) {
     const b = S.viewer?.bounds(); if (!b || b.isEmpty()) return;
     S.cut = b.min.y + (b.max.y - b.min.y) * 0.6;
@@ -1098,6 +1105,88 @@ function renderPins() {
   if (S.hidePins) { list = list.map(x => ({ ...x, nopin: true })); other = other.map(x => ({ ...x, nopin: true })); }
   S.viewer.setItems(list, other);
   renderDraft();
+}
+// ================================================================ storeys: view one level at a time
+// floor.levels = [{ id, name, y }] — y in the model's own frame (metres, y up)
+const levelsOf = (f) => (f?.levels || []).slice().sort((a, b) => a.y - b.y);
+const curLevel = () => levelsOf(curFloor()).find(l => l.id === S.level) || null;
+function levelOf(d) {
+  const f = S.floors.find(x => x.id === d.floorId), L = levelsOf(f);
+  if (!L.length || !d.pts?.length) return null;
+  const y = Math.min(...d.pts.map(p => +p[1]));
+  let r = null; for (const l of L) if (l.y <= y + 0.3) r = l;
+  return r || L[0];
+}
+const levelCutMode = () => localStorage.getItem('ir3_levelcut') || 'plan';
+function levelBand(f, l) {
+  const L = levelsOf(f), i = L.findIndex(x => x.id === l.id), wy = (y) => S.viewer.toWorld(f.id, [0, y, 0]).y;
+  const lo = wy(l.y) - 0.05, nxt = L[i + 1];
+  const full = nxt ? wy(nxt.y) - 0.3 : S.viewer.modelBox(f.id).max.y + 0.05;
+  return { lo, hi: levelCutMode() === 'full' ? full : Math.min(full, wy(l.y) + 1.5) };
+}
+function setLevel(l, view = true) {
+  if (!l) { S.level = null; S.cut = null; S.cutLo = null; S.viewer?.setCut(null); }
+  else { const b = levelBand(curFloor(), l); S.level = l.id; S.cut = b.hi; S.cutLo = b.lo; S.viewer.setCut(b.hi, b.lo); if (view) S.viewer.setView('top'); }
+  renderTools(); updateCutRange(); renderPins(); renderList();
+}
+async function detectLevelsFor(f) {
+  const ys = S.viewer.detectLevels(f.id);
+  if (!ys.length) { toast('หาระดับชั้นจากโมเดลไม่ได้ — เพิ่มเองได้ที่ “จัดการระดับชั้น”', 'error', 6000); return; }
+  const local = ys.map(y => +S.viewer.toLocal(f.id, new THREE.Vector3(0, y, 0))[1].toFixed(3));
+  const old = levelsOf(f);
+  f.levels = local.map((y, i) => old.find(o => Math.abs(o.y - y) < 0.3) || { id: uid(), name: `ชั้น ${i + 1}`, y });
+  if (canEdit()) await saveModel(f);
+  toast(`พบ ${local.length} ระดับ: ${local.map(y => elText(f, y)).join(', ')}${canEdit() ? '' : ' (ยังไม่บันทึก — ต้องเข้าสู่ระบบ)'}`, 'ok', 6000);
+}
+const elText = (f, y) => 'EL ' + (y + (f?.shift?.[2] || 0)).toFixed(2);
+function levelsDialog(f) {
+  const list = levelsOf(f).map(l => ({ ...l }));
+  const body = h(`<div><p class="hint" style="margin:0 0 6px">ระดับพื้นของแต่ละชั้นในโมเดล “${esc(f.name)}” (ม. ในระบบพิกัดของโมเดล) — ใช้เปิดดูทีละชั้นและจัดกลุ่มรายการตามชั้น</p><div class="lmk-list"></div>
+    <div class="ct3-row"><button class="btn sm" data-a="add">＋ เพิ่มระดับ</button><button class="btn sm ghost" data-a="auto">🔍 หาจากโมเดลอัตโนมัติ</button></div></div>`);
+  const draw = () => {
+    $('.lmk-list', body).innerHTML = list.length ? list.map((l, i) => `<div class="lmk-row"><input class="inp" data-n="${i}" value="${esc(l.name)}" placeholder="ชื่อชั้น"><input class="inp" data-y="${i}" value="${l.y}" inputmode="decimal" style="max-width:96px"><span class="muted">${esc(elText(f, +l.y || 0))}</span><button class="icon-btn" data-del="${i}" title="ลบ">🗑</button></div>`).join('') : '<p class="muted">ยังไม่มีระดับชั้น</p>';
+    $$('[data-n]', body).forEach(el => el.oninput = () => { list[+el.dataset.n].name = el.value; });
+    $$('[data-y]', body).forEach(el => el.oninput = () => { list[+el.dataset.y].y = parseFloat(el.value); });
+    $$('[data-del]', body).forEach(el => el.onclick = () => { list.splice(+el.dataset.del, 1); draw(); });
+  };
+  draw();
+  $('[data-a="add"]', body).onclick = () => { const top = list.length ? Math.max(...list.map(l => +l.y || 0)) + 3 : 0; list.push({ id: uid(), name: `ชั้น ${list.length + 1}`, y: +top.toFixed(3) }); draw(); };
+  $('[data-a="auto"]', body).onclick = () => {
+    const ys = S.viewer.detectLevels(f.id).map(y => +S.viewer.toLocal(f.id, new THREE.Vector3(0, y, 0))[1].toFixed(3));
+    if (!ys.length) { toast('หาระดับชั้นจากโมเดลไม่ได้', 'error'); return; }
+    const old = list.slice(); list.length = 0; ys.forEach((y, i) => list.push(old.find(o => Math.abs(o.y - y) < 0.3) || { id: uid(), name: `ชั้น ${i + 1}`, y })); draw();
+  };
+  modal({ title: 'ระดับชั้น', body, wide: true, actions: [{ label: 'ยกเลิก' }, { label: 'บันทึก', kind: 'primary', onClick: async () => {
+    f.levels = list.filter(l => String(l.name).trim() && isFinite(+l.y)).map(l => ({ id: l.id, name: String(l.name).trim(), y: +l.y }));
+    await saveModel(f); if (S.level && !curLevel()) setLevel(null); else if (S.level) setLevel(curLevel(), false); renderList(); toast('บันทึกระดับชั้นแล้ว', 'ok');
+  } }] });
+}
+function levelMenu(anchor) {
+  const f = curFloor(); if (!f) return;
+  const L = levelsOf(f), mode = levelCutMode();
+  dropdown(anchor, [
+    ...(L.length ? L.slice().reverse().map(l => ({ label: `${S.level === l.id ? '✓ ' : ''}${l.name} · ${elText(f, l.y)}`, fn: () => setLevel(l) })) : [{ label: 'ยังไม่มีระดับชั้นในโมเดลนี้ — กด “หาระดับชั้นจากโมเดลอัตโนมัติ”', fn: () => detectLevelsFor(f) }]),
+    ...(S.level ? [{ label: '✕ เลิกดูทีละชั้น (แสดงทุกชั้น)', fn: () => setLevel(null) }] : []),
+    '-',
+    { label: `${mode === 'plan' ? '✓ ' : ''}ตัดที่สูง 1.5 ม. จากพื้น (แบบแปลน)`, fn: () => { try { localStorage.setItem('ir3_levelcut', 'plan'); } catch { /* */ } if (curLevel()) setLevel(curLevel(), false); } },
+    { label: `${mode === 'full' ? '✓ ' : ''}ตัดใต้พื้นชั้นถัดไป (เห็นทั้งชั้น)`, fn: () => { try { localStorage.setItem('ir3_levelcut', 'full'); } catch { /* */ } if (curLevel()) setLevel(curLevel(), false); } },
+    ...(S.level ? [{ label: '⬇ มองจากด้านบน (แปลน)', fn: () => S.viewer.setView('top') }] : []),
+    '-',
+    { label: '🔍 หาระดับชั้นจากโมเดลอัตโนมัติ', fn: () => detectLevelsFor(f) },
+    ...(canEdit() ? [{ label: '✎ จัดการระดับชั้น…', fn: () => levelsDialog(f) }] : []),
+  ]);
+}
+// one menu for the display toggles (narrow screens)
+function viewMenu(anchor) {
+  dropdown(anchor, [
+    { label: `${S.hidePins ? '☐' : '☑'} แสดงหมุด`, fn: toggleHidePins },
+    { label: `${S.showLabels ? '☑' : '☐'} แสดงเลขบนหมุด`, fn: () => { S.showLabels = !S.showLabels; renderTools(); renderPins(); } },
+    ...(isTest() ? [] : [{ label: `${S.crackOnly ? '☑' : '☐'} เฉพาะรอยร้าว`, fn: toggleCrackOnly }]),
+    ...(ctPlaced() ? [{ label: `${ctShown() ? '☑' : '☐'} Contour`, fn: toggleCt }] : []),
+    '-',
+    { label: `${S.cut != null && !S.level ? '☑' : '☐'} ตัดระดับ`, fn: toggleCut },
+    { label: '▤ ทีละชั้น…', fn: () => levelMenu(anchor) },
+  ]);
 }
 function toggleHidePins() {
   S.hidePins = !S.hidePins;
@@ -1306,6 +1395,7 @@ function onKey(e) {
   if (k === 'l') { S.showLabels = !S.showLabels; renderTools(); renderPins(); return; }
   if (k === 'y' && !isTest()) { toggleCrackOnly(); return; }
   if (k === 'h') { toggleHidePins(); return; }
+  if (k === 'n') { const b = $('#tLevel'); if (b) levelMenu(b); return; }
   if (k === 'x') { toggleCut(); return; }
   if (k === 'g' && ctPlaced()) { toggleCt(); return; }
   if (k === '[') { toggleLeft(); return; }
@@ -1477,10 +1567,18 @@ async function snapshotFn(d, { w = 1400, h = 900, all = false } = {}) {
 // pictures for the Word/PDF report (report.js)
 // export picture settings: tag/arrow style and the view picked for each model in the preview
 const expCfg = { callout: { mode: 'one', color: '#000000' } };
-const expCamKey = (fid) => 'ir3_expcam_' + fid;
+const expCamKey = (fl) => 'ir3_expcam_' + (typeof fl === 'string' ? fl : fl.id + (fl._level ? '_' + fl._level : ''));
+// a picture of one storey: cut above and below that level while drawing
+async function withLevel(floor, fn) {
+  const f = S.floors.find(x => x.id === floor.id), l = floor._level && levelsOf(f).find(x => x.id === floor._level);
+  if (!l) return fn();
+  const prev = [S.viewer.cutY, S.viewer.cutLo], b = levelBand(f, l);
+  S.viewer.setCut(b.hi, b.lo);
+  try { return await fn(); } finally { S.viewer.setCut(prev[0], prev[1]); }
+}
 function expCam(floor, w, h, withTags) {
-  try { const c = JSON.parse(localStorage.getItem(expCamKey(floor.id)) || 'null'); if (c?.p && c?.t) return c; } catch { /* */ }
-  const cam = S.viewer.camFit(S.viewer.modelBox(floor.id), 'iso', w / h);
+  try { const c = JSON.parse(localStorage.getItem(expCamKey(floor)) || 'null'); if (c?.p && c?.t) return c; } catch { /* */ }
+  const cam = S.viewer.camFit(S.viewer.modelBox(floor.id), floor._level ? 'top' : 'iso', w / h);
   // pull back a little so the tags at the left / right edges sit beside the model, not on it
   if (withTags && expCfg.callout.mode !== 'none') { const t3 = new THREE.Vector3(...cam.t), p3 = new THREE.Vector3(...cam.p); cam.p = t3.clone().add(p3.sub(t3).multiplyScalar(1.3)).toArray(); }
   return cam;
@@ -1507,13 +1605,13 @@ async function previewPictures(pics, { aspect = 1.5, markerScale = 1 } = {}) {
   const m = modal({ title: 'ตรวจภาพโมเดลก่อนส่งออก', body, wide: true, actions: [{ label: 'ยกเลิกการส่งออก', value: false }, { label: '← ก่อนหน้า', onClick: () => { if (i > 0) { save(); i--; load(); } return false; } }, { label: 'ยืนยันภาพนี้ →', kind: 'primary', onClick: () => { save(); if (i < pics.length - 1) { i++; load(); return false; } return true; } }] });
   const img = $('img', body), wait = $('.xp-wait', body);
   const nextBtn = () => $$('.modal-foot .btn', m.el).pop();
-  const save = () => { try { localStorage.setItem(expCamKey(pics[i].floor.id), JSON.stringify(cam)); } catch { /* */ } };
+  const save = () => { try { localStorage.setItem(expCamKey(pics[i].floor), JSON.stringify(cam)); } catch { /* */ } };
   const render = async (fast) => {
     if (busy) { again = true; return; }
     busy = true; wait.style.display = '';
     try {
       const pic = pics[i], s = fast ? 0.5 : 1;
-      const c = await S.viewer.snapshot({ cam, w: Math.round(W * s), h: Math.round(H * s), items: snapList(pic.floor, pic.items), only: [pic.floor.id], markerScale, callout: expCfg.callout });
+      const c = await withLevel(pic.floor, () => S.viewer.snapshot({ cam, w: Math.round(W * s), h: Math.round(H * s), items: snapList(pic.floor, pic.items), only: [pic.floor.id], markerScale, callout: expCfg.callout }));
       img.src = c.toDataURL('image/jpeg', 0.85); c.width = c.height = 0;
     } finally { busy = false; wait.style.display = 'none'; if (again) { again = false; render(fast); } }
   };
@@ -1545,7 +1643,7 @@ async function previewPictures(pics, { aspect = 1.5, markerScale = 1 } = {}) {
   $$('[data-t]', body).forEach(b => b.onclick = () => { orbit(0, -(+b.dataset.t) * Math.PI / 180); render(); });
   $$('[data-v]', body).forEach(b => b.onclick = () => { const f = pics[i].floor; const c = S.viewer.camFit(S.viewer.modelBox(f.id), b.dataset.v, W / H); if (pics[i].items.length && expCfg.callout.mode !== 'none') zoomFrom(c); else cam = c; render(); });
   const zoomFrom = (c) => { cam = c; zoom(1.3); };
-  $('[data-reset]', body).onclick = () => { try { localStorage.removeItem(expCamKey(pics[i].floor.id)); } catch { /* */ } cam = expCam(pics[i].floor, W, H, pics[i].items.length > 0); render(); };
+  $('[data-reset]', body).onclick = () => { try { localStorage.removeItem(expCamKey(pics[i].floor)); } catch { /* */ } cam = expCam(pics[i].floor, W, H, pics[i].items.length > 0); render(); };
   // mouse on the picture
   const box = $('.xp-img', body); let drag = null;
   box.addEventListener('contextmenu', e => e.preventDefault());
@@ -1563,6 +1661,13 @@ async function previewPictures(pics, { aspect = 1.5, markerScale = 1 } = {}) {
 const reportSnap = {
   config: (c) => { if (c?.callout) expCfg.callout = c.callout; },
   preview: previewPictures,
+  // one picture per storey: [{ floor: { ...floor, name, _level }, items }]
+  splitLevels: (floor, items) => {
+    const f = S.floors.find(x => x.id === floor.id), L = levelsOf(f);
+    if (!L.length) return [{ floor, items }];
+    const out = L.map(l => ({ floor: { ...floor, name: `${floor.name} — ${l.name}`, _level: l.id }, items: items.filter(it => it.d && levelOf(it.d)?.id === l.id) })).filter(g => g.items.length);
+    return out.length ? out : [{ floor, items }];
+  },
   // whole model, only that model shown, given pins
   model: async (floor, items, { w, h, markerScale = 1 }) => {
     if (!S.viewer?.models.has(floor.id)) return null;
@@ -1571,7 +1676,7 @@ const reportSnap = {
       const d = it.d || {}; const col = it.color || '#64748b';
       return { id: d.id || 'r' + i, floorId: floor.id, shape: d.shape === 'point' || !d.shape ? 'point' : d.shape, pts: d.pts, label: String(it.no ?? ''), color: col, textColor: textOn(col), kind: d.layer === 'test' || !d.id ? 'test' : 'defect' };
     });
-    return S.viewer.snapshot({ cam, w, h, items: list, only: [floor.id], markerScale, callout: expCfg.callout });
+    return withLevel(floor, () => S.viewer.snapshot({ cam, w, h, items: list, only: [floor.id], markerScale, callout: expCfg.callout }));
   },
   // centred on a set of pins (one heading or one point)
   items: async (ds, { w, h }) => {

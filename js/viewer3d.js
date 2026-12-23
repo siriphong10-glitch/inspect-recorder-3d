@@ -67,7 +67,7 @@ export class Viewer {
     this.draftRoot = new THREE.Group(); this.scene.add(this.draftRoot);
     this.models = new Map();   // id -> { rec, outer, inner, obj }
     this.items = []; this.other = []; this.pinEls = new Map();
-    this.cutY = null; this.plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+    this.cutY = null; this.cutLo = null; this.plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0); this.planeLo = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     this.raycaster = new THREE.Raycaster();
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(host);
     this.bindPointer();
@@ -201,11 +201,49 @@ export class Viewer {
   }
 
   // ------------------------------------------------------------ section cut (horizontal, keeps what is below)
-  setCut(y) {
-    this.cutY = y;
-    if (y == null) this.renderer.clippingPlanes = [];
-    else { this.plane.constant = y; this.renderer.clippingPlanes = [this.plane]; }
+  setCut(y, lo = null) {
+    this.cutY = y; this.cutLo = lo;
+    const planes = [];
+    if (y != null) { this.plane.constant = y; planes.push(this.plane); }
+    if (lo != null) { this.planeLo.constant = -lo; planes.push(this.planeLo); }
+    this.renderer.clippingPlanes = planes;
     this.request(); this.scheduleOcclusion();
+  }
+  inCut(y, tol = 1e-4) { return (this.cutY == null || y <= this.cutY + tol) && (this.cutLo == null || y >= this.cutLo - tol); }
+  // storey levels of a model: heights (world y) of large upward-facing surfaces, from the mesh (or the point cloud)
+  detectLevels(id) {
+    const m = this.models.get(id); if (!m) return [];
+    const bins = new Map(), BIN = 0.05, a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
+    let total = 0;
+    m.inner.updateMatrixWorld(true);
+    m.inner.traverse(o => {
+      const g = o.geometry, pos = g?.attributes?.position; if (!pos) return;
+      const M = o.matrixWorld;
+      if (o.isPoints) {
+        const step = Math.max(1, Math.floor(pos.count / 400000));
+        for (let i = 0; i < pos.count; i += step) { a.fromBufferAttribute(pos, i).applyMatrix4(M); const k = Math.round(a.y / BIN); bins.set(k, (bins.get(k) || 0) + 1); total++; }
+        return;
+      }
+      if (!o.isMesh) return;
+      const idx = g.index, tri = idx ? idx.count / 3 : pos.count / 3;
+      for (let i = 0; i < tri; i++) {
+        const i0 = idx ? idx.getX(i * 3) : i * 3, i1 = idx ? idx.getX(i * 3 + 1) : i * 3 + 1, i2 = idx ? idx.getX(i * 3 + 2) : i * 3 + 2;
+        a.fromBufferAttribute(pos, i0).applyMatrix4(M); b.fromBufferAttribute(pos, i1).applyMatrix4(M); c.fromBufferAttribute(pos, i2).applyMatrix4(M);
+        n.subVectors(b, a).cross(c.clone().sub(a)); const ar = n.length() / 2; if (ar < 1e-6) continue;
+        if (n.y / (2 * ar) < 0.95) continue;   // upward faces only (floor tops)
+        const k = Math.round((a.y + b.y + c.y) / 3 / BIN); bins.set(k, (bins.get(k) || 0) + ar); total += ar;
+      }
+    });
+    if (!bins.size) return [];
+    // merge neighbouring bins, keep the big ones, at least 1.2 m apart
+    const keys = [...bins.keys()].sort((x, y) => x - y);
+    const peaks = [];
+    for (const k of keys) { const v = (bins.get(k - 1) || 0) + bins.get(k) + (bins.get(k + 1) || 0); peaks.push({ y: k * BIN, v }); }
+    const max = Math.max(...peaks.map(p => p.v));
+    const big = peaks.filter(p => p.v >= max * 0.12).sort((x, y) => y.v - x.v);
+    const out = [];
+    for (const p of big) if (!out.some(q => Math.abs(q.y - p.y) < 1.2)) out.push(p);
+    return out.sort((x, y) => x.y - y.y).map(p => +p.y.toFixed(3));
   }
 
   // ------------------------------------------------------------ picking
@@ -223,7 +261,7 @@ export class Viewer {
     const dist = this.camera.position.distanceTo(this.controls.target);
     this.raycaster.params.Points.threshold = Math.max(0.01, dist * 0.006);
     const hits = this.raycaster.intersectObjects(this.pickables(), false)
-      .filter(h => this.cutY == null || h.point.y <= this.cutY + 1e-4);
+      .filter(h => this.inCut(h.point.y));
     if (!hits.length) return null;
     // for point clouds take the hit nearest to the ray among the closest few
     let h = hits[0];
@@ -341,7 +379,7 @@ export class Viewer {
   layoutPins() {
     const w = this.host.clientWidth, h = this.host.clientHeight, v = new THREE.Vector3();
     const place = (el) => {
-      if (!el._w || (this.cutY != null && el._w.y > this.cutY + 0.05)) { el.style.display = 'none'; return; }
+      if (!el._w || !this.inCut(el._w.y, 0.05)) { el.style.display = 'none'; return; }
       v.copy(el._w).project(this.camera);
       if (v.z > 1 || v.z < -1) { el.style.display = 'none'; return; }
       el.style.display = '';
@@ -374,7 +412,7 @@ export class Viewer {
       if (!el._w) return;
       const d = el._w.distanceTo(cam);
       ray.set(cam, el._w.clone().sub(cam).normalize()); ray.far = d;
-      const hit = ray.intersectObjects(objs, false).find(x => this.cutY == null || x.point.y <= this.cutY);
+      const hit = ray.intersectObjects(objs, false).find(x => this.inCut(x.point.y));
       el._occ = !!hit && hit.distance < d - Math.max(0.08, d * 0.01);
     });
     this.request();
@@ -449,7 +487,9 @@ export class Viewer {
     const marks = [];
     for (const it of items || this.items) {
       if (!it.pts?.length || !this.models.get(it.floorId)?.outer.visible) continue;
-      v.copy(this.toWorld(it.floorId, it.shape === 'point' ? it.pts[0] : it.shape === 'line' ? midAlong(it.pts) : centroid3(it.pts))).project(this.camera);
+      v.copy(this.toWorld(it.floorId, it.shape === 'point' ? it.pts[0] : it.shape === 'line' ? midAlong(it.pts) : centroid3(it.pts)));
+      if (!this.inCut(v.y, 0.05)) continue;
+      v.project(this.camera);
       if (v.z > 1 || Math.abs(v.x) > 1.02 || Math.abs(v.y) > 1.02) continue;
       marks.push({ it, x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h });
     }

@@ -343,6 +343,7 @@ export async function exportDialog(projectId, initialFmt = 'word') {
         <label class="fld" data-for="word pdf"><span>ขนาดหมุดบนภาพ</span>${sel('marker', [[0.6, 'เล็ก'], [1, 'ปานกลาง'], [1.4, 'ใหญ่'], [1.9, 'ใหญ่มาก']], pref('marker', 1))}</label>
         <label class="fld" data-for="word pdf"><span>ป้ายเลขบนภาพโมเดล</span><span style="display:flex;gap:6px;align-items:center">${sel('arrowMode', [['one', 'วางข้างโมเดล + ลูกศรสีเดียว'], ['tag', 'วางข้างโมเดล + ลูกศรสีตามป้าย'], ['none', 'วางที่จุด (ไม่มีลูกศร)']], pref('arrowMode', 'one'))}<input type="color" name="arrowColor" value="${esc(pref('arrowColor', '#000000'))}" title="สีลูกศร" style="width:38px;height:30px;padding:0;border:1px solid #cbd5e1;border-radius:6px"></span></label>
       </div>
+      ${ckb('perLevel', 'ภาพโมเดลแยกรายชั้น (โมเดลที่กำหนดระดับชั้นไว้ — ภาพละชั้น มองจากด้านบน)', pref('perLevel', false))}
       ${ckb('previewPlans', 'ตรวจและปรับมุมภาพโมเดลก่อนส่งออก (ซูม / หมุน / เลื่อน ทีละโมเดล)', pref('previewPlans', true))}
       <p class="hint" id="expCount"></p>
     </div>
@@ -401,7 +402,7 @@ export async function exportDialog(projectId, initialFmt = 'word') {
         const opts = {
           cover: ck('cover'), summary: ck('summary'), plans: ck('plans'), groups: ck('groups'), table: ck('table'), perPoint: ck('perPoint'),
           showUnchecked: ck('showUnchecked'), groupPhotos: ck('groupPhotosAll') ? Infinity : Math.max(0, Math.min(maxGroupPhotos, Math.round(+val('groupPhotos') || 0))), pointPhotos: Math.min(2, +val('pointPhotos')),
-          org: val('org').trim(), marker: +val('marker'), arrowMode: val('arrowMode') || 'one', arrowColor: val('arrowColor') || '#000000', previewPlans: ck('previewPlans'), planPaper: val('planPaper') || 'A4', planDpi: +val('planDpi') || 150, views: ck('views'),
+          org: val('org').trim(), marker: +val('marker'), arrowMode: val('arrowMode') || 'one', arrowColor: val('arrowColor') || '#000000', previewPlans: ck('previewPlans'), perLevel: ck('perLevel'), planPaper: val('planPaper') || 'A4', planDpi: +val('planDpi') || 150, views: ck('views'),
           sort: val('sort'), floorIds: c.floorIds,
           filter: { cats: c.cats, sevs: c.sevs.length === sevs.size + 1 ? [] : c.sevs, sort: val('sort') },
           testOpts: { plans: ck('tPlans'), criteria: ck('tCriteria'), includeEmpty: ck('tEmpty') },
@@ -423,7 +424,8 @@ export async function exportDialog(projectId, initialFmt = 'word') {
           const tplSev = (d) => { const t = project.templates[d.type]; const f = fieldByRole(t, 'severity'); const v = f ? d.data?.[f.key] : ''; return v && severityInfo(t, v) ? v : '__none'; };
           const sevCol = (d) => { const t = project.templates[d.type]; const f = fieldByRole(t, 'severity'); const v = f ? d.data?.[f.key] : ''; return (v && severityInfo(t, v)?.color) || '#64748b'; };
           const shown = defects.filter(d => c.cats.includes(catOf(project, d)) && c.sevs.includes(tplSev(d)));
-          const pics = floors.filter(f => opts.floorIds.includes(f.id)).map(f => ({ floor: f, items: shown.filter(d => d.floorId === f.id).map(d => ({ d, no: d.no, color: sevCol(d) })) }));
+          let pics = floors.filter(f => opts.floorIds.includes(f.id)).map(f => ({ floor: f, items: shown.filter(d => d.floorId === f.id).map(d => ({ d, no: d.no, color: sevCol(d) })) }));
+          if (opts.perLevel && SNAP.splitLevels) pics = pics.flatMap(x => SNAP.splitLevels(x.floor, x.items));
           const ok = await SNAP.preview(pics, { aspect: MODEL_ASPECT, markerScale: opts.marker });
           if (!ok) return false;
         }
@@ -508,6 +510,7 @@ async function exportWord(projectId, opts0, prog = () => {}) {
   await loadScript('vendor/docx.iife.js');
   const D = window.docx;
   const model = await buildModel(projectId, opts.floorIds, opts.filter);
+  if (opts.perLevel && SNAP?.splitLevels) model.perFloor = model.perFloor.flatMap(x => SNAP.splitLevels(x.floor, x.items));
   const p = model.project;
   // page set-up of the Performax report template: A4, margins 2.54 cm (bottom 1.75 cm), header 1.3 cm
   const PAGE_W = 11906, PAGE_H = 16838, MARGIN = 1440;
@@ -844,7 +847,7 @@ async function buildPdfBlocks(model, opts, urls, prog) {
       const blob = await canvasBlob(pg.canvas, 'image/jpeg', 0.93);
       pg.canvas.width = pg.canvas.height = 0;
       const u = URL.createObjectURL(blob);
-      urls['plan_' + floor.id] = u;
+      urls['plan_' + floor.id + (floor._level || '')] = u;
       blocks.push({ page: 'a3', land: pg.land, img: u, paper: pg.paper });
     }
   }
@@ -934,6 +937,7 @@ async function exportPdf(projectId, opts0, prog = () => {}) {
   const opts = opts0.noDefects ? { ...opts0, summary: false, plans: false, groups: false, table: false, perPoint: false } : opts0;
   await ensureFonts();
   const model = await buildModel(projectId, opts.floorIds, opts.filter);
+  if (opts.perLevel && SNAP?.splitLevels) model.perFloor = model.perFloor.flatMap(x => SNAP.splitLevels(x.floor, x.items));
   const p = model.project;
   const urls = {};
   const blocks = await buildPdfBlocks(model, opts, urls, prog);

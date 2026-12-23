@@ -758,3 +758,7 @@ body:has(.ws) { overflow: hidden; }
 .xp-img img { display: block; width: 100%; height: auto; pointer-events: none; }
 .xp-wait { position: absolute; right: 8px; top: 8px; background: rgba(255,255,255,.9); border-radius: 6px; padding: 2px 8px; font-size: 12px; }
 .xp-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+/* narrow screens: display toggles live in one menu */
+.tool.mob-only { display: none; }
+@media (max-width: 760px) { .tool.mob-only { display: inline-flex; } .tool.mob-hide { display: none !important; } }
