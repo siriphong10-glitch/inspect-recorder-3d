@@ -27,6 +27,7 @@ const PIN_LOGO = `<svg width="22" height="22" viewBox="0 0 24 24"><path d="M12 2
 
 // ---------------- router ----------------
 async function route() {
+  document.querySelectorAll('.dropdown').forEach(x => x.remove()); // drop menus left open on the previous page
   // client link: one project, view only — nothing else of the app is reachable from here
   const sm = location.hash.match(/^#\/s\/([0-9a-f]{40,})/i) || (sync.isShare() ? [null, null] : null);
   if (sm) {
