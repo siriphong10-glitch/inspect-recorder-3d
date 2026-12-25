@@ -157,17 +157,17 @@ function renderShell() {
   S.root.innerHTML = '';
   const el = h(`<div class="ws ${S.mode === 'overview' ? 'overview' : ''}" style="--accent:${esc(p.accent)}">
     <div class="ws-top">
-      <button class="btn ghost" id="back" title="กลับหน้ารวมโครงการ">← โครงการทั้งหมด</button>
+      <button class="btn ghost back" id="back" title="กลับหน้ารวมโครงการ" aria-label="กลับหน้ารวมโครงการ"><span aria-hidden="true">←</span><span class="lbl">โครงการทั้งหมด</span></button>
       <div class="title"><h2 id="pname"></h2><div class="sub" id="psub"></div></div>
       <div class="mode-seg" id="modeSeg"><button data-mode="overview" class="${S.mode === 'overview' ? 'on' : ''}">ภาพรวม</button><button data-mode="defect" class="${S.mode === 'defect' ? 'on' : ''}">ความเสียหาย</button><button data-mode="test" class="${isTest() ? 'on' : ''}">ผลทดสอบ</button></div>
       <span data-sync></span>
       ${sync.REMOTE ? `<button class="btn ghost" id="btnAuth">${canEdit() ? '🔓 ออกจากระบบ' : '🔒 เข้าสู่ระบบ'}</button>` : ''}
-      <button class="btn edit-only" id="btnTpl" title="${isTest() ? 'ตั้งค่าการทดสอบและเกณฑ์ประเมิน' : 'แก้ไขหัวข้อและตัวเลือกความเสียหาย'}">${isTest() ? '⚙ การทดสอบและเกณฑ์' : '⚙ หัวข้อความเสียหาย'}</button>
+      <button class="btn edit-only" id="btnTpl" title="${isTest() ? 'ตั้งค่าการทดสอบและเกณฑ์ประเมิน' : 'แก้ไขหัวข้อและตัวเลือกความเสียหาย'}"><span aria-hidden="true">⚙</span><span class="lbl">${isTest() ? 'การทดสอบและเกณฑ์' : 'หัวข้อความเสียหาย'}</span></button>
       <button class="icon-btn" id="btnMore" title="เพิ่มเติม">⋯</button>
-      <span class="exp-split"><button class="btn primary" id="btnExport" title="ส่งออก">⤓ ส่งออก</button><button class="btn primary" id="btnExportMenu" title="เลือกรูปแบบไฟล์">▾</button></span>
+      <span class="exp-split"><button class="btn primary" id="btnExport" title="ส่งออก"><span aria-hidden="true">⤓</span><span class="lbl">ส่งออก</span></button><button class="btn primary" id="btnExportMenu" title="เลือกรูปแบบไฟล์">▾</button></span>
     </div>
     <div class="ws-floors">
-      <button class="btn sm edit-only" id="btnImport" title="นำเข้าไฟล์โมเดล 3 มิติ (GLB, IFC, FBX, DAE, OBJ, STL, PLY, LAS, XYZ, โมเดลจาก Claude)">＋ นำเข้าโมเดล</button>
+      <button class="btn sm edit-only" id="btnImport" title="นำเข้าไฟล์โมเดล 3 มิติ (GLB, IFC, FBX, DAE, OBJ, STL, PLY, LAS, XYZ, โมเดลจาก Claude)"><span aria-hidden="true">＋</span><span class="lbl">นำเข้าโมเดล</span></button>
       <div class="floor-nav" id="ftabs"></div>
     </div>
     <div class="ws-main">
@@ -926,21 +926,20 @@ function renderTools() {
   const tool = (id, label, key) => `<button class="tool ${S.tool === id ? 'on' : ''}" data-tool="${id}" title="${esc(TOOL_HINT[id])}">${ICON[id]}<span>${label}</span><kbd>${key}</kbd></button>`;
   const views = `
     <span class="seg vseg" id="vSeg"><button data-view="iso" title="มุมมอง 3 มิติ (1)">3D</button><button data-view="top" title="มองจากด้านบน (2)">บน</button><button data-view="front" title="มองจากทิศใต้ (3)">หน้า</button><button data-view="side" title="มองจากทิศตะวันออก (4)">ข้าง</button></span>
-    <button class="btn sm ghost" id="zFit" title="ให้เห็นทุกโมเดล (F)">พอดีจอ</button>
-    <button class="tool ${S.cut != null && !S.level ? 'on' : ''} mob-hide" id="tCut" title="ตัดโมเดลตามระดับความสูง เพื่อดูด้านใน">${ICON.cut}<span>ตัดระดับ</span><kbd>X</kbd></button>
+    <button class="tool tog ${S.cut != null && !S.level ? 'on' : ''} mob-hide" id="tCut" title="ตัดโมเดลตามระดับความสูง เพื่อดูด้านใน">${ICON.cut}<span>ตัดระดับ</span><kbd>X</kbd></button>
     <button class="tool ${S.level ? 'on' : ''}" id="tLevel" title="เปิดดูทีละชั้น (ตัดบนและล่าง) แล้วปักจุดบนพื้นชั้นนั้นได้">${ICON.layers}<span>${S.level ? esc(curLevel()?.name || 'ทีละชั้น') : 'ทีละชั้น'}</span><kbd>N</kbd></button>
     <span class="cutbox" id="cutBox" style="${S.cut != null ? '' : 'display:none'}"><input type="range" id="cutR" step="0.05"><b id="cutV"></b></span>
     <button class="tool" id="tViews" title="มุมมองที่บันทึกไว้">${ICON.cam}<span>มุมมอง ▾</span></button>
-    ${ctPlaced() ? `<button class="tool ${ctShown() ? 'on' : ''}" id="tCt" title="แสดง/ซ่อนผิวระดับและเส้นชั้นความสูง (Contour) บนโมเดล · คลิกบนผิวเพื่ออ่านค่าระดับ"><span class="ct-ic">〰</span><span>Contour</span><kbd>G</kbd></button>` : ''}
-    <button class="tool ${S.lowPower ? 'on' : ''}" id="tEco" title="ลดความละเอียดการแสดงผล ให้ลื่นขึ้นบนมือถือ/เครื่องที่สเปกไม่สูง">${ICON.eco}<span>โหมดประหยัด</span></button>`;
-  const labels = `<button class="tool mob-only" id="tViewMenu" title="ตัวเลือกการแสดงผล">${ICON.label}<span>การแสดงผล ▾</span></button><button class="tool ${S.showLabels ? 'on' : ''} mob-hide" id="tLabels" title="แสดง/ซ่อนเลขบนหมุด">${ICON.label}<span>${isTest() ? 'แสดงรหัส' : 'แสดงเลข'}</span><kbd>L</kbd></button><button class="tool ${S.hidePins ? 'on' : ''} mob-hide" id="tPins" title="ซ่อน/แสดงหมุดและป้ายเลขทั้งหมด — เส้นรอยร้าว พื้นที่ และ Contour ยังแสดงอยู่">${ICON.point}<span>${S.hidePins ? 'แสดงหมุด' : 'ซ่อนหมุด'}</span><kbd>H</kbd></button>${isTest() ? '' : `<button class="tool ${S.crackOnly ? 'on' : ''} mob-hide" id="tCrack" title="ดูเฉพาะแนวรอยร้าว (รายการแบบเส้น) — ซ่อนหมุดและตัวเลขทั้งหมด"><span class="ct-ic">⚡</span><span>เฉพาะรอยร้าว</span><kbd>Y</kbd></button>`}`;
+    ${ctPlaced() ? `<button class="tool tog ${ctShown() ? 'on' : ''}" id="tCt" title="แสดง/ซ่อนผิวระดับและเส้นชั้นความสูง (Contour) บนโมเดล · คลิกบนผิวเพื่ออ่านค่าระดับ"><span class="ct-ic">〰</span><span>Contour</span><kbd>G</kbd></button>` : ''}
+    <button class="tool tog ${S.lowPower ? 'on' : ''}" id="tEco" title="ลดความละเอียดการแสดงผล ให้ลื่นขึ้นบนมือถือ/เครื่องที่สเปกไม่สูง">${ICON.eco}<span>โหมดประหยัด</span></button>`;
+  const labels = `<button class="tool mob-only" id="tViewMenu" title="ตัวเลือกการแสดงผล">${ICON.label}<span>การแสดงผล ▾</span></button><button class="tool tog ${S.showLabels ? 'on' : ''} mob-hide" id="tLabels" title="แสดง/ซ่อนเลขบนหมุด">${ICON.label}<span>${isTest() ? 'แสดงรหัส' : 'แสดงเลข'}</span><kbd>L</kbd></button><button class="tool tog ${S.hidePins ? 'on' : ''} mob-hide" id="tPins" title="ซ่อน/แสดงหมุดและป้ายเลขทั้งหมด — เส้นรอยร้าว พื้นที่ และ Contour ยังแสดงอยู่">${ICON.point}<span>${S.hidePins ? 'แสดงหมุด' : 'ซ่อนหมุด'}</span><kbd>H</kbd></button>${isTest() ? '' : `<button class="tool tog ${S.crackOnly ? 'on' : ''} mob-hide" id="tCrack" title="ดูเฉพาะแนวรอยร้าว (รายการแบบเส้น) — ซ่อนหมุดและตัวเลขทั้งหมด"><span class="ct-ic">⚡</span><span>เฉพาะรอยร้าว</span><kbd>Y</kbd></button>`}`;
   if (!canEdit()) {
     bar.innerHTML = `${tool('select', 'หมุน/ดู', 'V')}${labels}<span class="tsep"></span>${views}
       <span class="hint" style="margin-left:10px">โหมดดูอย่างเดียว — กด “🔒 เข้าสู่ระบบ” ด้านบนเพื่อแก้ไข</span>`;
   } else {
     const common = `
-      <button class="tool ${S.confirm ? 'on' : ''}" id="tConfirm" title="ให้กดยืนยันก่อนปักทุกครั้ง (กันกดผิด)">${ICON.check}<span>ยืนยันก่อนปัก</span><kbd>K</kbd></button>
-      <button class="tool ${S.showOther ? 'on' : ''}" id="tOther" title="แสดงจุดของอีกชั้นข้อมูลแบบจาง ๆ">${ICON.layers}<span>${isTest() ? 'แสดงความเสียหาย' : 'แสดงจุดทดสอบ'}</span><kbd>O</kbd></button>`;
+      <button class="tool tog ${S.confirm ? 'on' : ''}" id="tConfirm" title="ให้กดยืนยันก่อนปักทุกครั้ง (กันกดผิด)">${ICON.check}<span>ยืนยันก่อนปัก</span><kbd>K</kbd></button>
+      <button class="tool tog ${S.showOther ? 'on' : ''}" id="tOther" title="แสดงจุดของอีกชั้นข้อมูลแบบจาง ๆ">${ICON.layers}<span>${isTest() ? 'แสดงความเสียหาย' : 'แสดงจุดทดสอบ'}</span><kbd>O</kbd></button>`;
     if (isTest()) {
       const set = (settingsOf(P()).lastSet || []).map(id => typeDef(P(), id)?.short).filter(Boolean);
       bar.innerHTML = `${tool('select', 'เลือก/หมุน', 'V')}<span class="tsep"></span>${tool('point', 'ปักจุดทดสอบ', 'P')}
@@ -950,7 +949,7 @@ function renderTools() {
     } else {
       bar.innerHTML = `${tool('select', 'เลือก/หมุน', 'V')}<span class="tsep"></span>${tool('point', 'ปักจุด', 'P')}${tool('area', 'พื้นที่', 'A')}${tool('line', 'เส้น', 'R')}
         <span class="tsep"></span>${common}
-        <button class="tool ${S.copyPrev ? 'on' : ''}" id="tCopy" title="เมื่อเปิด จุดใหม่จะคัดลอกรายละเอียด (ไม่รวมรูป) จากจุดล่าสุด">${ICON.copy}<span>ใช้รายละเอียดเดิม</span><kbd>C</kbd></button>
+        <button class="tool tog ${S.copyPrev ? 'on' : ''}" id="tCopy" title="เมื่อเปิด จุดใหม่จะคัดลอกรายละเอียด (ไม่รวมรูป) จากจุดล่าสุด">${ICON.copy}<span>ใช้รายละเอียดเดิม</span><kbd>C</kbd></button>
         ${labels}<span class="tsep"></span>${views}`;
     }
     $$('[data-tool]', bar).forEach(b => b.onclick = () => setTool(b.dataset.tool));
@@ -965,7 +964,6 @@ function renderTools() {
   if ($('#tLevel')) $('#tLevel').onclick = (e) => levelMenu(e.currentTarget);
   $('#tViewMenu').onclick = (e) => viewMenu(e.currentTarget);
   $$('[data-view]', bar).forEach(b => b.onclick = () => S.viewer?.setView(b.dataset.view));
-  $('#zFit').onclick = () => S.viewer?.setView('iso');
   $('#tCut').onclick = toggleCut;
   $('#tEco').onclick = toggleEco;
   if ($('#tCt')) $('#tCt').onclick = toggleCt;
@@ -1068,12 +1066,18 @@ function setupCanvas() {
   const c = $('#canvas');
   c.className = 'ws-canvas tool-' + S.tool;
   c.innerHTML = `<div class="v3d-host" id="v3d"></div>
+    <div class="zoomer" id="zoomer" role="group" aria-label="ซูม">
+      <button type="button" id="zIn" title="ซูมเข้า (+)" aria-label="ซูมเข้า"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button type="button" id="zOut" title="ซูมออก (−)" aria-label="ซูมออก"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+      <button type="button" id="zFit" class="zfit" title="ให้เห็นทุกโมเดล (F)" aria-label="พอดีจอ"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+    </div>
     <div class="canvas-hint" id="cHint" style="display:none"></div>
     <div class="pick-info" id="pickInfo" style="display:none"></div>
     <div class="canvas-empty" id="cEmpty" style="display:none"><div class="box"><h3>เริ่มจากนำเข้าโมเดล 3 มิติ</h3>
       <p class="muted">รองรับ GLB/glTF, IFC (จาก Revit), FBX, DAE/OBJ (จาก SketchUp), STL, PLY, LAS, XYZ/PTS (point cloud) และโมเดลโครงสร้างจาก Claude (.c3d.json)<br>โครงการหนึ่งมีได้หลายโมเดล เช่น โมเดลโครงสร้างซ้อนกับ point cloud</p>
       <button class="btn primary edit-only" id="emptyImport">＋ นำเข้าโมเดล</button></div></div>`;
   $('#emptyImport').onclick = importModels;
+  $('#zIn').onclick = () => S.viewer?.zoomBy(0.75); $('#zOut').onclick = () => S.viewer?.zoomBy(1.33); $('#zFit').onclick = () => S.viewer?.setView('iso');
   S.viewer = new Viewer($('#v3d'), {
     lowPower: S.lowPower,
     onClick: onCanvasClick,

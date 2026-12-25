@@ -192,6 +192,12 @@ export class Viewer {
     };
     this.request();
   }
+  // zoom buttons: move the camera toward / away from what it looks at (walk mode: step forward / back)
+  zoomBy(k) {
+    if (this.walk) { const d = new THREE.Vector3(); this.camera.getWorldDirection(d); d.y = 0; d.normalize().multiplyScalar(k < 1 ? 1.2 : -1.2); this.camera.position.add(d); this.controls.target.add(d); this.request(); return; }
+    const t = this.controls.target.clone(), off = this.camera.position.clone().sub(t).multiplyScalar(k);
+    this.animateTo(t.clone().add(off), t, 220);
+  }
   getCam() { return { p: arr(this.camera.position), t: arr(this.controls.target) }; }
   setCam(c, animate = true) { if (!c) return; animate ? this.animateTo(V3(c.p), V3(c.t)) : (this.camera.position.copy(V3(c.p)), this.controls.target.copy(V3(c.t)), this.request()); }
   focusOn(worldPt, dist = null) {
