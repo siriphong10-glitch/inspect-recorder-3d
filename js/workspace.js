@@ -15,6 +15,7 @@ import { CT_TEST, contourObject, ctSummary, contourPng, surveyOf, fit3, levelAt3
 import { sgn } from './topo.js';
 import * as TSC from './tscrack3d.js';
 import { clientLinksDialog } from './clientlinks.js';
+import { isOverhead, canOverhead, overheadView } from './overhead.js';
 
 const ICON = {
   select: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M5 3l14 8-6 1.5L10 19z"/></svg>',
@@ -28,6 +29,7 @@ const ICON = {
   label: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M10 9h3v7"/></svg>',
   cut: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 14l9-5 9 5-9 5z" opacity=".5"/><path d="M2 11h20" stroke-dasharray="3 2"/></svg>',
   eco: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19c0-8 6-13 15-14-1 9-6 15-14 15"/><path d="M5 19l7-7"/></svg>',
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18" stroke-dasharray="3 2.4"/><path d="M12 20V9M7.5 13.5 12 9l4.5 4.5"/></svg>',
   cam: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M4 8h3l2-2.5h6L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
 };
 const TOOL_HINT = {
@@ -58,7 +60,7 @@ export async function openWorkspace(root, projectId) {
     draft: null, lastCreatedId: null, viewer: null, loaded: new Map(), loading: false,
     filter: '', mode: ['test', 'overview'].includes(localStorage.getItem('ir3_mode_' + projectId)) ? localStorage.getItem('ir3_mode_' + projectId) : 'defect',
     showOther: localStorage.getItem('ir3_show_other') !== '0',
-    confirm: localStorage.getItem('ir3_confirm') !== '0', pending: null,
+    confirm: localStorage.getItem('ir3_confirm') !== '0', pending: null, overhead: localStorage.getItem('ir3_over') === '1',
     lowPower: localStorage.getItem('ir3_eco') === '1', hidePins: localStorage.getItem('ir3_hidepins') === '1',
     cut: null,
   };
@@ -310,6 +312,7 @@ async function removeBatch(b) {
 }
 
 async function setMode(m) {
+  if (S.reshape) S.reshape = null;
   if (S.mode === m) return;
   const cam = S.viewer?.getCam();
   S.mode = m; S.selectedId = null; S.draft = null; S.tool = 'select'; S.filter = '';
@@ -541,6 +544,7 @@ function toggleVisible(f) {
 const viewRec = (f) => ({ ...f, unitScale: UNITS[f.unit || 'm']?.[1] || 1, visible: S?.floors?.length > 1 ? (isSolo() ? f.id === S.floorId : f.visible !== false && placedOk(f)) : f.visible !== false });
 
 function selectFloor(id, fit = false) {
+  if (S.reshape) S.reshape = null;
   const was = S.floorId;
   if (was !== id && S.level) { S.level = null; S.cut = null; S.cutLo = null; S.viewer?.setCut(null); }
   S.floorId = id;
@@ -922,7 +926,7 @@ function renderList() {
     const tpl = tplOf(d);
     const col = defectColor(P(), d);
     const elf = fieldByRole(tpl, 'element'), sf = fieldByRole(tpl, 'severity');
-    const meta = [wide ? floorName(d.floorId) : '', levelOf(d)?.name, elf && d.data?.[elf.key], sf && d.data?.[sf.key], d.photoIds?.length ? `📷 ${d.photoIds.length}` : ''].filter(Boolean).join(' • ');
+    const meta = [wide ? floorName(d.floorId) : '', [levelOf(d)?.name, isOverhead(d) ? '⬆ เหนือศีรษะ' : ''].filter(Boolean).join(' '), elf && d.data?.[elf.key], sf && d.data?.[sf.key], d.photoIds?.length ? `📷 ${d.photoIds.length}` : ''].filter(Boolean).join(' • ');
     const it = h(`<div class="ditem ${d.id === S.selectedId ? 'on' : ''}">
       <span class="badge ${d.shape !== 'point' ? 'area' : ''} ${dups.has(normNo(d.no)) ? 'dup' : ''}" style="background:${col};color:${textOn(col)}" ${dups.has(normNo(d.no)) ? 'title="เลขซ้ำกับจุดอื่น"' : ''}>${esc(d.no)}</span>
       <div class="txt"><div class="t1">${esc(defectTitle(P(), d))}</div><div class="t2">${esc(meta || TYPE_LABELS[d.type])}</div></div></div>`);
@@ -990,6 +994,7 @@ function renderTools() {
   } else {
     const opts = `<span class="rsep"></span>
       <button class="tool sm ${S.confirm ? 'on' : ''}" id="tConfirm" title="ให้กดยืนยันก่อนปักทุกครั้ง (กันกดผิด) — K">${ICON.check}<span>ยืนยันก่อนปัก</span></button>
+      <button class="tool sm ${S.overhead ? 'on' : ''}" id="tOver" title="จุดใหม่เป็นความเสียหายเหนือศีรษะ (ท้องพื้น/ท้องคาน) — คลิกที่พื้นด้านล่างได้ ระบบย้ายขึ้นไปที่ท้องพื้นเหนือจุดนั้นให้ — U">${ICON.up}<span>เหนือศีรษะ</span></button>
       ${isTest() ? '' : `<button class="tool sm ${S.copyPrev ? 'on' : ''}" id="tCopy" title="จุดใหม่คัดลอกรายละเอียด (ไม่รวมรูป) จากจุดล่าสุด — C">${ICON.copy}<span>ใช้รายละเอียดเดิม</span></button>`}`;
     if (isTest()) {
       const set = (settingsOf(P()).lastSet || []).map(id => typeDef(P(), id)?.short).filter(Boolean);
@@ -1003,6 +1008,7 @@ function renderTools() {
     $$('[data-tool]', rail).forEach(b => b.onclick = () => setTool(b.dataset.tool));
     if ($('#tCopy', rail)) $('#tCopy', rail).onclick = () => { S.copyPrev = !S.copyPrev; renderTools(); };
     $('#tConfirm', rail).onclick = toggleConfirm;
+    $('#tOver', rail).onclick = toggleOverhead;
   }
   if (!canEdit()) $('[data-tool]', rail).onclick = () => setTool('select');
   $('#canvas')?.classList.toggle('aiming', canEdit() && S.tool === 'point');
@@ -1066,12 +1072,18 @@ function viewsMenu(anchor) {
   ]);
 }
 
+function toggleOverhead() {
+  S.overhead = !S.overhead; try { localStorage.setItem('ir3_over', S.overhead ? '1' : '0'); } catch { /* */ }
+  renderTools(); updateHint();
+  toast(S.overhead ? `เปิด: จุดใหม่เป็นตำแหน่งเหนือศีรษะ — คลิกที่ท้องพื้น/ท้องคานโดยตรง หรือคลิกที่พื้นด้านล่าง ระบบจะย้ายขึ้นไปที่ท้องพื้นเหนือจุดนั้น${isTest() ? '' : ' • ใช้กับความเสียหายแบบตรวจสอบโครงสร้าง'}` : 'ปิด: จุดใหม่อยู่ที่ผิวที่คลิก', 'ok', 4500);
+}
 function toggleConfirm() { S.confirm = !S.confirm; try { localStorage.setItem('ir3_confirm', S.confirm ? '1' : '0'); } catch { /* */ } renderTools(); toast(S.confirm ? 'เปิด: ต้องกดยืนยันก่อนปักทุกครั้ง' : 'ปิด: ปักทันทีเมื่อคลิก'); }
 function toggleOther() { S.showOther = !S.showOther; try { localStorage.setItem('ir3_show_other', S.showOther ? '1' : '0'); } catch { /* */ } renderTools(); renderPins(); }
 
 function setTool(t) {
   if (!canEdit()) t = 'select';
   if (isTest() && t !== 'select') t = 'point';
+  if (S.reshape && t !== S.reshape.to) S.reshape = null;
   cancelPending();
   if (S.align) endAlign();
   if (S.ctRef) endCtRefs();
@@ -1092,6 +1104,7 @@ function updateHint() {
   const hint = $('#cHint');
   if (!hint) return;
   if (S.relocate) { showRelocateHint(); return; }
+  if (S.reshape && S.floors.length) { const d0 = S.defects.find(x => x.id === S.reshape.id); hint.innerHTML = esc(`⇄ เปลี่ยนจุดที่ ${d0?.no ?? ''} เป็น${SHAPE_NAME[S.reshape.to]}: ${RESHAPE_HOW[S.reshape.to]}ตรงไหนก็ได้ (รูปเดิมแสดงจาง ๆ) • Esc ยกเลิก`) + (S.draft?.pts?.length >= (S.tool === 'line' ? 2 : 3) ? ' <button class="btn sm primary" id="hintDone">✓ จบ</button>' : ''); hint.style.display = ''; if ($('#hintDone')) $('#hintDone').onclick = () => finishDraft(); return; }
   if (!S.floors.length || S.tool === 'select') { hint.style.display = 'none'; return; }
   let t = TOOL_HINT[S.tool];
   if (isTest() && S.tool === 'point') {
@@ -1100,6 +1113,7 @@ function updateHint() {
     t = `คลิกบนผิวโมเดลเพื่อปักจุดทดสอบ (${ids.map(id => typeDef(P(), id)?.short).filter(Boolean).join(' + ')})  •  รหัสถัดไป: ${nx.join(' / ')}`;
   } else t += `  •  เลขถัดไป: ${suggestNo(P(), S.defects)}`;
   if (S.confirm) t += '  •  ต้องกดยืนยันก่อนปัก';
+  if (S.overhead) t += '  •  ⬆ เหนือศีรษะ: คลิกพื้นด้านล่างได้ ระบบย้ายขึ้นท้องพื้นให้';
   hint.innerHTML = esc(t) + (S.draft?.pts?.length >= (S.tool === 'line' ? 2 : 3) ? ' <button class="btn sm primary" id="hintDone">✓ จบ</button>' : '');
   hint.style.display = '';
   if ($('#hintDone')) $('#hintDone').onclick = () => finishDraft();
@@ -1132,7 +1146,7 @@ function setupCanvas() {
     onClick: onCanvasClick,
     onDblClick: onCanvasDbl,
     onHover: onCanvasHover,
-    onPinClick: (id) => { if (S.tool === 'select' || !canEdit()) select(id === S.selectedId ? null : id); else select(id); },
+    onPinClick: (id) => { if (S.reshape) return; if (S.tool === 'select' || !canEdit()) select(id === S.selectedId ? null : id); else select(id); },
     canDrag: (id, vi) => canEdit() && S.tool === 'select' && !!curItems().find(d => d.id === id) && (vi != null || curItems().find(d => d.id === id).shape === 'point'),
     onDrag: onPinDrag,
     onFrame: () => { if (S.pending) positionConfirm(); },
@@ -1142,11 +1156,17 @@ function setupCanvas() {
 function updateEmpty() { const e = $('#cEmpty'); if (e) e.style.display = S.floors.length ? 'none' : ''; }
 
 const itemLabel = (d) => (d.layer === 'test' ? stationLabel(d) : d.no);
+// in a one-storey view an overhead item of that storey is drawn on its floor (the soffit is cut away), with a dashed frame
+function shownPts(d, levelId) {
+  if (!levelId || !isOverhead(d) || levelOf(d)?.id !== levelId) return d.pts;
+  const l = levelsOf(S.floors.find(f => f.id === d.floorId)).find(x => x.id === levelId);
+  return l ? d.pts.map(p => [p[0], l.y + 0.03, p[2]]) : d.pts;
+}
 function viewItem(d, faded = false) {
   const test = d.layer === 'test';
   const col = test ? levelColor(stationLevel(P(), d)) : defectColor(P(), d);
   return {
-    id: d.id, floorId: d.floorId, shape: test ? 'point' : d.shape, pts: d.pts, kind: test ? 'test' : 'defect',
+    id: d.id, floorId: d.floorId, shape: test ? 'point' : d.shape, pts: shownPts(d, S.level), kind: test ? 'test' : 'defect', over: isOverhead(d),
     label: itemLabel(d), color: col, textColor: test ? '#16202c' : textOn(col), sel: !faded && d.id === S.selectedId,
     noLabel: !S.showLabels, editVerts: canEdit() && S.tool === 'select', faded,
   };
@@ -1154,7 +1174,7 @@ function viewItem(d, faded = false) {
 function renderPins() {
   if (!S?.viewer || S.mode === 'overview') return;
   if (S.crackOnly && !isTest()) { S.viewer.setItems(curItems().filter(d => d.shape === 'line').map(d => { const sf = fieldByRole(tplOf(d), 'severity'); const v = { ...viewItem(d), bare: true }; if (!(sf && d.data?.[sf.key])) v.color = '#ffe600'; return v; }), []); renderDraft(); return; }
-  let list = curItems().map(d => viewItem(d));
+  let list = curItems().map(d => (S.reshape?.id === d.id ? { ...viewItem(d, true), ghost: true } : viewItem(d)));
   let other = S.showOther ? (isTest() ? S.defects : S.tests).map(d => viewItem(d, true)) : [];
   // pins hidden: keep the drawn lines / areas (cracks, zones), drop every pin badge
   if (S.hidePins) { list = list.map(x => ({ ...x, nopin: true })); other = other.map(x => ({ ...x, nopin: true })); }
@@ -1169,6 +1189,13 @@ function levelOf(d) {
   const f = S.floors.find(x => x.id === d.floorId), L = levelsOf(f);
   if (!L.length || !d.pts?.length) return null;
   const y = Math.min(...d.pts.map(p => +p[1]));
+  if (isOverhead(d)) {
+    // overhead (soffit / beam underside): the storey it was seen from = the level below it,
+    // or the storey whose structure it is (the level above that) when the project counts it that way
+    let i = -1; L.forEach((l, k) => { if (l.y < y - 0.1) i = k; });
+    if (i < 0) return L[0];
+    return overheadView(P()) === 'structure' && L[i + 1] ? L[i + 1] : L[i];
+  }
   let r = null; for (const l of L) if (l.y <= y + 0.3) r = l;
   return r || L[0];
 }
@@ -1229,6 +1256,7 @@ function levelMenu(anchor) {
     '-',
     { label: '🔍 หาระดับชั้นจากโมเดลอัตโนมัติ', fn: () => detectLevelsFor(f) },
     ...(canEdit() ? [{ label: '✎ จัดการระดับชั้น…', fn: () => levelsDialog(f) }] : []),
+    ...(canEdit() ? [{ label: `⬆ นับจุดเหนือศีรษะเป็นของ: ${overheadView(P()) === 'structure' ? 'ชั้นโครงสร้างด้านบน' : 'ชั้นที่พบ'} (กดเพื่อสลับ)`, fn: async () => { const p = P(); p.overheadView = overheadView(p) === 'structure' ? 'found' : 'structure'; await touch(p); renderList(); renderPins(); renderRight(true); toast(p.overheadView === 'structure' ? 'จุดเหนือศีรษะนับเป็นของชั้นโครงสร้างด้านบน (ท้องพื้นของชั้นนั้น)' : 'จุดเหนือศีรษะนับเป็นของชั้นที่พบ (ชั้นที่ยืนมอง)', 'ok', 4000); } }] : []),
   ]);
 }
 // one menu for the display toggles (narrow screens)
@@ -1341,14 +1369,20 @@ async function finishDraft(fromDbl = false) {
   updateHint();
 }
 
+// an overhead item dragged / moved onto a floor goes straight up to the soffit above
+function overLocal(d, hit) {
+  if (!isOverhead(d) || !hit.normal || hit.normal.y < 0.6) return hit.local;
+  return S.viewer.castUp(hit.modelId, hit.point)?.local || hit.local;
+}
 async function onPinDrag(id, vi, hit, end) {
   const d = curItems().find(x => x.id === id);
   if (!d || !hit) { if (end) { const o = S.dragOrig; S.dragOrig = null; S.dragging = false; if (d && o?.id === id) await moved(d, o); else renderPins(); } return; }
   if (hit.modelId !== d.floorId) return; // stays on its own model
   if (!S.dragOrig || S.dragOrig.id !== id) S.dragOrig = { id, floorId: d.floorId, pts: d.pts.map(q => [...q]), member: d.member };
   S.dragging = !end;
-  if (vi == null) { d.pts = [hit.local]; if (hit.member) d.member = hit.member; }
-  else d.pts[vi] = hit.local;
+  const at = overLocal(d, hit);
+  if (vi == null) { d.pts = [at]; if (hit.member) d.member = hit.member; }
+  else d.pts[vi] = at;
   renderPins();
   if (end) { S.dragging = false; if (!isTest()) autoSize(d); const o = S.dragOrig; S.dragOrig = null; await moved(d, o); }
 }
@@ -1376,7 +1410,7 @@ async function relocateTo(hit) {
   S.relocate = null;
   if (!d) { updateHint(); return; }
   const before = { id: d.id, floorId: d.floorId, pts: d.pts.map(q => [...q]), member: d.member, cam: d.cam };
-  if (d.shape === 'point' || d.layer === 'test') d.pts = [hit.local];
+  if (d.shape === 'point' || d.layer === 'test') d.pts = [overLocal(d, hit)];
   else {
     // shift in world space, then express in the target model's frame
     const w = d.pts.map(q => S.viewer.toWorld(d.floorId, q));
@@ -1441,6 +1475,7 @@ function onKey(e) {
     if (S.markAdd) { endMarkAdd(); return; }
     if (S.tscPlace) { endTscPlace(); return; }
     if (S.draft) { S.draft = null; renderDraft(); updateHint(); return; }
+    if (S.reshape) { S.reshape = null; setTool('select'); toast('ยกเลิกการเปลี่ยนรูปแบบ'); return; }
     if (S.tool !== 'select') { setTool('select'); return; }
     select(null); return;
   }
@@ -1466,6 +1501,7 @@ function onKey(e) {
     if (e.key === 'Backspace') { S.draft.pts.pop(); S.draft.world.pop(); if (!S.draft.pts.length) S.draft = null; renderDraft(); updateHint(); e.preventDefault(); return; }
   }
   if (k === 'k') toggleConfirm();
+  else if (k === 'u') toggleOverhead();
   else if (k === 'o') toggleOther();
   else if (k === 't' && isTest()) $('#tSet')?.click();
   else if (k === 'v') setTool('select');
@@ -1509,10 +1545,25 @@ function confirmPlace(shape, pts, world, hit) {
     renderDraft(); positionConfirm();
   });
 }
+// overhead on: a click on a floor (upward face) is moved straight up to the soffit above it
+function liftUp(shape, pts, hit) {
+  const reshapeOver = S.reshape && isOverhead(S.defects.find(x => x.id === S.reshape.id) || {});
+  if (!(S.overhead || reshapeOver) || !hit?.normal || hit.normal.y < 0.6) return { pts, hit, lifted: false };
+  const out = [], world = []; let member = null;
+  for (const q of pts) {
+    const up = S.viewer.castUp(hit.modelId, S.viewer.toWorld(hit.modelId, q));
+    if (!up) { toast('ไม่พบท้องพื้นเหนือจุดที่คลิก — ปักไว้ที่ผิวที่คลิก', 'error', 4000); return { pts, hit, lifted: false }; }
+    out.push(up.local); world.push(up.point); member = member || up.member;
+  }
+  return { pts: out, hit: { ...hit, point: world[0], local: out[0], member, normal: new THREE.Vector3(0, -1, 0) }, lifted: true };
+}
 async function place(shape, pts, hit, world = null) {
   if (!canEdit()) return;
-  const ok = await confirmPlace(shape, pts, world || [hit.point], hit);
+  const lift = liftUp(shape, pts, hit);
+  if (lift.lifted) { pts = lift.pts; hit = lift.hit; world = null; toast('⬆ ย้ายขึ้นไปที่ท้องพื้นเหนือจุดที่คลิกแล้ว', 'ok', 2500); }
+  const ok = await confirmPlace(shape, pts, world || (pts.length > 1 ? pts.map(q => S.viewer.toWorld(hit.modelId, q)) : [hit.point]), hit);
   if (!ok) { renderPins(); return; }
+  if (S.reshape && !isTest()) { await applyReshape(shape, ok.pts, ok.hit); return; }
   if (isTest()) await createTest(ok.pts, ok.hit);
   else await createDefect(shape, ok.pts, ok.hit);
 }
@@ -1540,6 +1591,7 @@ async function createTest(pts, hit) {
   const d = { id: uid(), projectId: p.id, floorId: hit.modelId, layer: 'test', shape: 'point', pts,
     code: codes[ids[0]], codes, role: '', element: elementOfMember(hit.member), place: hit.member?.label || '', tests, photoIds: [], createdAt: Date.now(), createdBy };
   if (hit.member) d.member = hit.member;
+  if (S.overhead) d.pos = 'above';
   await db.put('defects', d);
   S.tests.push(d);
   await touch(p);
@@ -1560,6 +1612,7 @@ async function createDefect(shape, pts, hit) {
   };
   if (hit.member) d.member = hit.member;
   if (S.copyPrev && prev) { d.type = prev.type; d.data = JSON.parse(JSON.stringify(prev.data || {})); }
+  if (S.overhead && canOverhead(d)) d.pos = 'above';
   autoSize(d);
   await db.put('defects', d);
   S.defects.push(d);
@@ -1567,6 +1620,49 @@ async function createDefect(shape, pts, hit) {
   await touch(p);
   S.selectedId = d.id; S.floorId = d.floorId;
   renderTabs(); renderList(); renderPins(); renderRight(); updateHint();
+}
+
+// ---------------------------------------------------------------- change a defect's shape (point ⇄ line ⇄ area)
+// the new shape is drawn freely anywhere (the old one stays faint as a reference); number, details, photos carry over
+const SHAPE_NAME = { point: 'จุด', line: 'เส้น', area: 'พื้นที่' };
+const RESHAPE_HOW = { point: 'คลิกวางจุด', line: 'วาดเส้น', area: 'วาดพื้นที่' };
+function startReshape(d, to) {
+  if (!canEdit() || isTest() || d.shape === to) return;
+  setTool(to);
+  S.reshape = { id: d.id, to };
+  renderPins(); updateHint();
+}
+async function applyReshape(shape, pts, hit) {
+  const d = S.defects.find(x => x.id === S.reshape?.id);
+  S.reshape = null;
+  if (!d) { setTool('select'); return; }
+  const before = { shape: d.shape, pts: d.pts.map(q => [...q]), floorId: d.floorId, member: d.member, cam: d.cam, data: JSON.parse(JSON.stringify(d.data || {})), sizeAuto: d.sizeAuto, pos: d.pos };
+  d.shape = shape; d.pts = pts; d.floorId = hit.modelId;
+  if (hit.member) d.member = hit.member; else delete d.member;
+  delete d.cam; // a saved view may no longer frame the new shape
+  if (shape === 'point') { const sf = fieldByRole(tplOf(d), 'size'); if (sf && d.sizeAuto && d.data?.[sf.key]) { d.data[sf.key] = ''; d.sizeAuto = false; } }
+  else autoSize(d);
+  await db.put('defects', d); await touch(P());
+  S.selectedId = d.id; S.lastCreatedId = d.id;
+  if (d.floorId !== S.floorId) S.floorId = d.floorId;
+  setTool('select');
+  renderTabs(); renderList(); renderPins(); renderRight();
+  let wrap = $('#toasts');
+  if (!wrap) { wrap = h('<div id="toasts"></div>'); document.body.appendChild(wrap); }
+  const t = h(`<div class="toast ok has-action">เปลี่ยนจุดที่ ${esc(d.no)} จาก${SHAPE_NAME[before.shape]}เป็น${SHAPE_NAME[shape]}แล้ว <button class="btn sm" style="margin-left:8px">ย้อนกลับ</button></div>`);
+  wrap.appendChild(t);
+  $('button', t).onclick = async () => {
+    t.remove();
+    if (!canEdit()) return;
+    Object.assign(d, { shape: before.shape, pts: before.pts, floorId: before.floorId, data: before.data, sizeAuto: before.sizeAuto });
+    if (before.member) d.member = before.member; else delete d.member;
+    if (before.cam) d.cam = before.cam;
+    await db.put('defects', d); await touch(P());
+    if (d.floorId !== S.floorId) S.floorId = d.floorId;
+    renderTabs(); renderList(); renderPins(); renderRight(true);
+    toast('ย้อนกลับรูปแบบเดิมแล้ว', 'ok');
+  };
+  setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, 8000);
 }
 
 // drawn area / line on the model → size field (kept editable; stops following the shape once edited by hand)
@@ -1644,7 +1740,7 @@ function expCam(floor, w, h, withTags) {
 }
 const snapList = (floor, items) => items.map((it, i) => {
   const d = it.d || {}; const col = it.color || '#64748b';
-  return { id: d.id || 'r' + i, floorId: floor.id, shape: d.shape === 'point' || !d.shape ? 'point' : d.shape, pts: d.pts, label: String(it.no ?? ''), color: col, textColor: textOn(col), kind: d.layer === 'test' || !d.id ? 'test' : 'defect' };
+  return { id: d.id || 'r' + i, floorId: floor.id, shape: d.shape === 'point' || !d.shape ? 'point' : d.shape, pts: d.id ? shownPts(d, floor._level) : d.pts, over: !!d.id && isOverhead(d), label: String(it.no ?? ''), color: col, textColor: textOn(col), kind: d.layer === 'test' || !d.id ? 'test' : 'defect' };
 }).filter(x => x.pts?.length);
 // look over each model picture before export: drag to turn, right-drag / shift-drag to move, wheel or +/− to zoom
 async function previewPictures(pics, { aspect = 1.5, markerScale = 1 } = {}) {
@@ -1773,9 +1869,39 @@ function memberLine(d) {
   return `<div class="m3-info">
     ${m ? `<div><span>ชิ้นส่วนในโมเดล</span><b>${esc(m.label || m.id)}${m.mark && m.mark !== m.label ? ` • ${esc(m.mark)}` : ''}${m.prof ? ` • ${esc(m.prof)}` : ''}</b></div>` : ''}
     <div><span>พิกัด${d.shape === 'point' ? '' : ' (กึ่งกลาง)'}</span><b>${fmtC(coordOf(f, p))}</b></div>
+    ${canOverhead(d) ? posControl(d) : ''}
     <div class="m3-acts"><button class="btn sm ghost" id="rGo">🎯 ไปที่จุดนี้</button>${canEdit() ? `<button class="btn sm ghost" id="rCam" title="ใช้มุมกล้องปัจจุบันเป็นมุมมองของจุดนี้ (ใช้ตอนกดไปที่จุด และภาพในไฟล์ส่งออก)">📷 ${d.cam ? 'บันทึกมุมมองใหม่' : 'บันทึกมุมมองของจุดนี้'}</button>` : ''}${canEdit() ? '<button class="btn sm ghost" id="rRelocate" title="กดแล้วคลิกตำแหน่งใหม่บนโมเดล (ย้ายไปโมเดลอื่นได้) หรือลากหมุดด้วยเครื่องมือ เลือก/เลื่อน">✥ ย้ายตำแหน่ง</button>' : ''}</div></div>`;
 }
+function onFloorSurface(d) {
+  const L = levelsOf(modelOf(d.floorId)); if (!L.length) return false;
+  const y = Math.min(...d.pts.map(p => +p[1]));
+  return L.some(l => y - l.y > -0.03 && y - l.y < 0.15); // sitting on a floor top, not under a slab
+}
+function posControl(d) {
+  const over = isOverhead(d), lv = levelOf(d);
+  return `<div class="pos3d"><span>ตำแหน่งที่พบ</span>
+    <div class="seg"><button data-pos="" class="${over ? '' : 'on'}" ${canEdit() ? '' : 'disabled'}>บนพื้น/ผิวในชั้น</button><button data-pos="above" class="${over ? 'on' : ''}" ${canEdit() ? '' : 'disabled'}>⬆ เหนือศีรษะ (ท้องพื้น/ท้องคาน)</button></div>
+    ${over && lv ? `<small class="hint">นับเป็นของ “${esc(lv.name)}” (${overheadView(P()) === 'structure' ? 'ชั้นโครงสร้างด้านบน' : 'ชั้นที่พบ'}) • เปลี่ยนวิธีนับได้ที่เมนู ทีละชั้น</small>` : ''}
+    ${over && canEdit() && onFloorSurface(d) ? '<button class="btn sm" id="rLift">⬆ ย้ายหมุดขึ้นไปที่ท้องพื้นด้านบน</button>' : ''}</div>`;
+}
+async function liftItem(d) {
+  const out = [];
+  for (const q of d.pts) { const up = S.viewer.castUp(d.floorId, S.viewer.toWorld(d.floorId, q)); if (!up) { toast('ไม่พบท้องพื้นเหนือจุดนี้', 'error'); return; } out.push(up); }
+  const before = { id: d.id, floorId: d.floorId, pts: d.pts.map(q => [...q]), member: d.member, cam: d.cam };
+  d.pts = out.map(u => u.local); if (out[0].member) d.member = out[0].member;
+  if (d.layer !== 'test') autoSize(d);
+  await moved(d, before);
+}
 function bindMemberLine(box, d) {
+  $$('[data-pos]', box).forEach(b => b.onclick = async () => {
+    if (!canEdit()) return;
+    const v = b.dataset.pos;
+    if ((d.pos || '') === v) return;
+    if (v) d.pos = v; else delete d.pos;
+    await db.put('defects', d); await touch(P());
+    renderList(); renderPins(); renderRight(true);
+  });
+  if ($('#rLift', box)) $('#rLift', box).onclick = () => liftItem(d);
   $('#rGo', box).onclick = () => centerOn(d);
   if ($('#rRelocate', box)) $('#rRelocate', box).onclick = () => startRelocate(d);
   if ($('#rCam', box)) $('#rCam', box).onclick = async () => { d.cam = S.viewer.getCam(); await db.put('defects', d); await touch(P()); toast('บันทึกมุมมองของจุดนี้แล้ว', 'ok'); renderRight(true); };
@@ -1829,6 +1955,8 @@ function renderRightInner(keepScroll = false) {
         <span class="hint">${esc(SHAPE_TXT[d.shape] || '')} • ${esc(floor?.name || '')}</span></div>
         <span class="err" id="noErr"></span></div>
       ${memberLine(d)}
+      ${canEdit() ? `<div class="fld reshape"><span>รูปแบบบนโมเดล <small class="hint">— เลือกแบบใหม่แล้ววาดได้ทุกที่ ข้อมูลย้ายตามครบ</small></span>
+        <div class="seg shape-seg">${['point', 'line', 'area'].map(t => `<button data-reshape="${t}" class="${d.shape === t ? 'on' : ''}" title="${d.shape === t ? 'รูปแบบปัจจุบัน' : 'เปลี่ยนเป็น' + SHAPE_NAME[t]}">${ICON[t]}<span>${SHAPE_NAME[t]}</span></button>`).join('')}</div></div>` : ''}
       ${ms ? `<div class="area-line">${d.shape === 'line' ? 'ความยาวจากโมเดล' : 'พื้นที่จากโมเดล'} ≈ <b>${ms.v.toFixed(2)} ${ms.u}</b>
         <button class="btn sm ghost edit-only" id="useArea" style="padding:0 6px">ใส่ในช่องขนาด</button></div>` : ''}
       <div class="fld"><span>ประเภทการตรวจสอบ</span>
@@ -1846,6 +1974,7 @@ function renderRightInner(keepScroll = false) {
     </div></div>`);
   box.appendChild(el);
   bindMemberLine(box, d);
+  $$('[data-reshape]', box).forEach(b => b.onclick = () => startReshape(d, b.dataset.reshape));
   $('#rClose').onclick = $('#rDone').onclick = () => select(null);
   $('#rDel').onclick = () => deleteDefect(d);
   $('#rCopyPrev').onclick = async () => {

@@ -58,6 +58,8 @@ export function presentItems(project, floors, items) {
   return items.map(d => {
     const found = byId.get(d.floorId);
     if (!isOverhead(d)) return ({ ...d, _found: found || null, _struct: found || null, _over: false });
+    // 3D: storeys are levels inside one model (see levelOf in workspace.js) — never move an item to another model
+    return ({ ...d, _found: found || null, _struct: null, _over: true });
     const up = upperFloor(floors, found);
     if (view === 'structure' && up) {
       const c = { ...d, floorId: up.id, pts: d.pts.map(p => mapToUpper(found, up, p)) };
@@ -71,7 +73,7 @@ export function presentItems(project, floors, items) {
 export function positionNote(it) {
   if (!it._over) return '';
   if (it._moved) return `ท้องพื้น/ท้องคาน (${it._found ? joinName('พบจาก', it._found.name) : 'พบจากชั้นล่าง'})`;
-  return it._struct ? `เหนือศีรษะ (${joinName('โครงสร้าง', it._struct.name)})` : 'เหนือศีรษะ (โครงสร้างชั้นถัดไป)';
+  return it._struct ? `เหนือศีรษะ (${joinName('โครงสร้าง', it._struct.name)})` : 'เหนือศีรษะ (ท้องพื้น/ท้องคาน)';
 }
 
 export function overheadLegend(project, items) {

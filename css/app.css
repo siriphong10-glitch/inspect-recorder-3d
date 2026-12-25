@@ -1158,3 +1158,15 @@ body:has(.ws) .credit { display: none !important; }
 }
 @media (max-width: 520px) { .home-auth .lbl { display: none; } }
 .home-body { padding-bottom: 40px; }
+
+/* ===== Change shape (25.12.69 c) ===== */
+.shape-seg { display: grid; grid-template-columns: repeat(3, 1fr); }
+.shape-seg button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 4px; font-size: 12.5px; white-space: nowrap; }
+.shape-seg button svg { width: 20px; height: 20px; }
+.fld.reshape small.hint { font-weight: 400; }
+/* overhead (slab soffit / beam underside) */
+.pin3d.over > span, .pin3d.over > b { outline: 2px dashed #1f3a5f; outline-offset: 2px; }
+.pos3d { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 2px; }
+.pos3d > span { font-size: 12.5px; color: var(--ink-3); }
+.pos3d .seg button { white-space: nowrap; font-size: 13px; }
+.pos3d .btn { align-self: flex-start; }

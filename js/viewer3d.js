@@ -439,6 +439,19 @@ export class Viewer {
     return { point: h.point.clone(), modelId, local: this.toLocal(modelId, h.point), normal, member: memberAt(h), distance: h.distance };
   }
 
+  // straight up from a point on a model to the first downward-facing surface (slab soffit / beam underside)
+  castUp(id, p, max = 25) {
+    const m = this.models.get(id); if (!m) return null;
+    const rc = new THREE.Raycaster(p.clone().add(new THREE.Vector3(0, 0.03, 0)), new THREE.Vector3(0, 1, 0), 0, max);
+    rc.params.Points.threshold = 0.05;
+    const objs = []; m.outer.traverse(o => { if ((o.isMesh || o.isPoints) && !o.userData.noPick) objs.push(o); });
+    // scanned / surface models often have one-sided faces whose normal can point either way: test both sides
+    const sides = []; objs.forEach(o => { const ms = Array.isArray(o.material) ? o.material : [o.material]; ms.forEach(mt => { if (mt && mt.side !== THREE.DoubleSide) { sides.push([mt, mt.side]); mt.side = THREE.DoubleSide; } }); });
+    let hits; try { hits = rc.intersectObjects(objs, false); } finally { sides.forEach(([mt, sd]) => { mt.side = sd; }); }
+    const h = hits.find(x => x.distance >= 0.08);
+    return h ? { point: h.point.clone(), local: this.toLocal(id, h.point), member: memberAt(h) } : null;
+  }
+
   // ------------------------------------------------------------ pointer (click vs drag), dbl-click, pin dragging
   bindPointer() {
     let down = null;
@@ -527,7 +540,7 @@ export class Viewer {
       let el = this.pinEls.get(key);
       if (!el) { el = document.createElement('div'); this.pinLayer.appendChild(el); this.pinEls.set(key, el); }
       const shapeCls = it.kind === 'test' ? 'tst' : it.shape === 'point' ? 'pt' : 'ar';
-      el.className = `pin3d ${shapeCls}${it.sel ? ' sel' : ''}${it.faded ? ' faded' : ''}${it.noLabel ? ' nolabel' : ''}`;
+      el.className = `pin3d ${shapeCls}${it.sel ? ' sel' : ''}${it.faded ? ' faded' : ''}${it.noLabel ? ' nolabel' : ''}${it.over ? ' over' : ''}`;
       el.style.setProperty('--c', it.color); el.style.setProperty('--t', it.textColor || '#fff');
       el.innerHTML = it.kind === 'test' ? `<i></i>${it.noLabel ? '' : `<b>${escHtml(it.label)}</b>`}` : `<span>${it.noLabel ? '' : escHtml(it.label)}</span>`;
       if (it.faded) delete el.dataset.pin; else el.dataset.pin = it.id;
@@ -667,6 +680,7 @@ export class Viewer {
         const tw = Math.max(fs * 1.9, k.measureText(it.label).width + fs * 0.9), th = fs * 1.75;
         k.fillStyle = it.color; k.strokeStyle = it.sel ? '#1f3a5f' : '#fff'; k.lineWidth = it.sel ? 4 : 2.5;
         k.beginPath(); k.roundRect(m.x - tw / 2, m.y - th / 2, tw, th, it.shape === 'point' && it.kind !== 'test' ? th / 2 : 6); k.fill(); k.stroke();
+        if (it.over) overFrame(k, m.x, m.y, tw, th, fs);
         k.fillStyle = it.textColor || '#fff'; k.textAlign = 'center'; k.textBaseline = 'middle'; k.fillText(it.label, m.x, m.y + 1);
       }
     } else if (marks.length) {
@@ -723,6 +737,7 @@ export class Viewer {
           // the tag
           k.fillStyle = it.color; k.strokeStyle = it.sel ? '#1f3a5f' : '#fff'; k.lineWidth = it.sel ? 3 : 2.5;
           k.beginPath(); k.roundRect(tx - tw / 2, ty - th / 2, tw, th, it.shape === 'point' && it.kind !== 'test' ? th / 2 : 6); k.fill(); k.stroke();
+          if (it.over) overFrame(k, tx, ty, tw, th, fs);
           k.fillStyle = it.textColor || '#fff'; k.textAlign = 'center'; k.textBaseline = 'middle'; k.fillText(it.label, tx, ty + 1);
         });
       }
@@ -738,6 +753,12 @@ export class Viewer {
 }
 
 // point half way along a polyline (a tag arrow lands on the crack itself, not beside a curved one)
+// dashed frame around a tag = overhead (slab soffit / beam underside), as in the 2D plans
+function overFrame(k, x, y, tw, th, fs) {
+  const g = Math.max(3, fs * 0.22);
+  k.save(); k.setLineDash([Math.max(3, fs * 0.25), Math.max(2, fs * 0.18)]); k.lineWidth = Math.max(1.5, fs / 12); k.strokeStyle = '#1f3a5f';
+  k.beginPath(); k.roundRect(x - tw / 2 - g, y - th / 2 - g, tw + 2 * g, th + 2 * g, 6 + g); k.stroke(); k.restore();
+}
 function midAlong(pts) {
   if (pts.length < 2) return pts[0];
   const L = []; let tot = 0;
