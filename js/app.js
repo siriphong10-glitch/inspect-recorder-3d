@@ -49,6 +49,7 @@ window.addEventListener('hashchange', route);
 
 // ---------------- home ----------------
 let lastPull = 0, remoteCounts = {}, homeTimer = null;
+const homeView = () => localStorage.getItem('ir3_home_view') || 'table';
 async function renderHome(fromPull = false) {
   document.title = 'Inspect Recorder 3D — โครงการทั้งหมด';
   if (sync.isShare()) return;
@@ -76,7 +77,9 @@ async function renderHome(fromPull = false) {
     </div></div>
     <div class="home-body">
       <div class="home-tools">
+        <h2 class="home-h">โครงการ <span class="num muted">${projects.length}</span></h2>
         <input class="inp" id="q" type="text" placeholder="ค้นหาชื่อ / รหัสโครงการ / ลูกค้า" value="${esc(q0)}">
+        <span class="seg home-view" id="homeView"><button data-v="table" class="${homeView() === 'table' ? 'on' : ''}">ตาราง</button><button data-v="cards" class="${homeView() === 'cards' ? 'on' : ''}">การ์ด</button></span>
         <span class="muted" style="margin-left:auto;font-size:13px">${sync.REMOTE
           ? 'ข้อมูลเก็บไว้ที่ Google Drive ส่วนกลาง — ดูและแก้ไขได้เฉพาะคนที่เข้าสู่ระบบด้วยรหัสของทีม'
           : 'ข้อมูลทั้งหมดเก็บอยู่ในเบราว์เซอร์นี้ — ควรส่งออก “แพ็กข้อมูลโครงการ” เป็นระยะเพื่อสำรอง'}</span>
@@ -91,8 +94,37 @@ async function renderHome(fromPull = false) {
   if ($('#btnAuth')) $('#btnAuth').onclick = () => (editable ? (sync.logout(), renderHome()) : editLogin(() => renderHome()));
 
   const cards = $('#cards');
+  $$('#homeView [data-v]').forEach(b => b.onclick = () => { try { localStorage.setItem('ir3_home_view', b.dataset.v); } catch { /* */ } $$('#homeView button').forEach(x => x.classList.toggle('on', x === b)); draw($('#q').value); });
+  const menuFor = (p, localOnly) => {
+    const items = [];
+    if (editable && localOnly) items.push({ label: '☁ อัปโหลดขึ้นระบบกลาง (ให้คนอื่นเห็น)', fn: async () => { await sync.uploadProject(p.id); toast('กำลังอัปโหลด — ดูสถานะที่มุมขวาบน', 'ok', 3500); } });
+    if (editable) items.push({ label: '✎ แก้ไขข้อมูลโครงการ', fn: () => projectDialog(p) });
+    items.push({ label: '⤓ ส่งออก (Excel / CSV / แพ็กข้อมูล)…', fn: async () => { const { exportDialog } = await import('./export3d.js'); exportDialog(p.id, 'excel'); } });
+    items.unshift({ label: '📊 เปิดหน้าภาพรวมโครงการ', fn: () => { try { localStorage.setItem('ir3_mode_' + p.id, 'overview'); } catch { /* */ } location.hash = `#/p/${p.id}`; } });
+    items.push({ label: '⤓ ส่งออกผลทดสอบ (CSV / Excel)…', fn: async () => { const { exportTestsDialog } = await import('./test-export.js'); exportTestsDialog(p.id); } });
+    if (editable) items.push('-', { label: '🗑 ลบโครงการ', danger: true, fn: () => deleteProjectDialog(p, localOnly) });
+    return items;
+  };
+  const drawTable = (q) => {
+    const ql = q.trim().toLowerCase();
+    const list = projects.filter(p => !ql || [p.name, p.code, p.client, p.location].join(' ').toLowerCase().includes(ql));
+    const tb = h(`<div class="ptable-wrap"><table class="ptable"><thead><tr><th>โครงการ</th><th>ผู้ว่าจ้าง</th><th class="r">โมเดล</th><th class="r">จุด</th><th>แก้ไขล่าสุด</th><th><span class="sr">ตัวเลือก</span></th></tr></thead><tbody></tbody></table></div>`);
+    const body = $('tbody', tb);
+    for (const p of list) {
+      const localOnly = sync.REMOTE && !sync.isKnown(p.id);
+      const tr = h(`<tr style="--accent:${esc(p.accent)}"><td class="pt-name"><a href="#/p/${esc(p.id)}">${esc(p.name)}</a><small>${[p.code, p.location].filter(Boolean).map(esc).join(' · ')}${localOnly ? ' <span class="local-tag">เฉพาะเครื่องนี้</span>' : ''}</small></td>
+        <td>${esc(p.client || '')}</td><td class="r num">${cntF[p.id] || 0}</td><td class="r num">${cntD[p.id] || 0}</td><td class="num muted">${fmtDate(p.updatedAt)}</td>
+        <td class="r"><button class="icon-btn menu-btn" title="ตัวเลือก" aria-label="ตัวเลือกของ ${esc(p.name)}">⋯</button></td></tr>`);
+      tr.onclick = (e) => { if (!e.target.closest('.menu-btn, a')) location.hash = `#/p/${p.id}`; };
+      $('.menu-btn', tr).onclick = (e) => { e.stopPropagation(); dropdown(e.currentTarget, menuFor(p, localOnly)); };
+      body.appendChild(tr);
+    }
+    cards.appendChild(tb);
+  };
   const draw = (q = '') => {
     cards.innerHTML = '';
+    cards.classList.toggle('as-table', homeView() === 'table');
+    if (homeView() === 'table' && projects.length) { drawTable(q); return; }
     if (editable) {
       const nc = h(`<div class="pcard new"><div class="plus">＋</div><div>สร้างโครงการใหม่</div></div>`);
       nc.onclick = () => projectDialog();
@@ -117,6 +149,7 @@ async function renderHome(fromPull = false) {
       c.onclick = (e) => { if (!e.target.closest('.menu-btn')) location.hash = `#/p/${p.id}`; };
       $('.menu-btn', c).onclick = (e) => {
         e.stopPropagation();
+        dropdown(e.currentTarget, menuFor(p, localOnly)); return;
         const items = [];
         if (editable && localOnly) items.push({ label: '☁ อัปโหลดขึ้นระบบกลาง (ให้คนอื่นเห็น)', fn: async () => { await sync.uploadProject(p.id); toast('กำลังอัปโหลด — ดูสถานะที่มุมขวาบน', 'ok', 3500); } });
         if (editable) items.push({ label: '✎ แก้ไขข้อมูลโครงการ', fn: () => projectDialog(p) });

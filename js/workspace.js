@@ -155,16 +155,19 @@ function renderShell() {
   const p = P();
   if (S.viewer) { S.viewer.destroy(); S.viewer = null; S.loaded = new Map(); }
   S.root.innerHTML = '';
-  const el = h(`<div class="ws ${S.mode === 'overview' ? 'overview' : ''}" style="--accent:${esc(p.accent)}">
-    <div class="ws-top">
-      <button class="btn ghost back" id="back" title="กลับหน้ารวมโครงการ" aria-label="กลับหน้ารวมโครงการ"><span aria-hidden="true">←</span><span class="lbl">โครงการทั้งหมด</span></button>
-      <div class="title"><h2 id="pname"></h2><div class="sub" id="psub"></div></div>
-      <div class="mode-seg" id="modeSeg"><button data-mode="overview" class="${S.mode === 'overview' ? 'on' : ''}">ภาพรวม</button><button data-mode="defect" class="${S.mode === 'defect' ? 'on' : ''}">ความเสียหาย</button><button data-mode="test" class="${isTest() ? 'on' : ''}">ผลทดสอบ</button></div>
-      <span data-sync></span>
+  const el = h(`<div class="ws ${S.mode === 'overview' ? 'overview' : ''} ${winClasses()}" style="--accent:${esc(p.accent)}">
+    <div class="ws-top tb">
+      <button class="tb-cell tb-back" id="back" title="กลับหน้ารวมโครงการ"><span class="tb-logo">PX</span><span class="tb-app"><b>Inspect Recorder</b><small>← โครงการทั้งหมด</small></span></button>
+      <div class="tb-cell title"><small class="tb-lbl">โครงการ</small><h2 id="pname"></h2><div class="sub" id="psub"></div></div>
+      <div class="tb-cell tb-mode"><div class="mode-seg" id="modeSeg"><button data-mode="overview" class="${S.mode === 'overview' ? 'on' : ''}">ภาพรวม</button><button data-mode="defect" class="${S.mode === 'defect' ? 'on' : ''}">ความเสียหาย</button><button data-mode="test" class="${isTest() ? 'on' : ''}">ผลทดสอบ</button></div></div>
+      <div class="tb-cell tb-sync"><span data-sync></span></div>
+      <div class="tb-cell tb-acts">
       ${sync.REMOTE ? `<button class="btn ghost" id="btnAuth">${canEdit() ? '🔓 ออกจากระบบ' : '🔒 เข้าสู่ระบบ'}</button>` : ''}
       <button class="btn edit-only" id="btnTpl" title="${isTest() ? 'ตั้งค่าการทดสอบและเกณฑ์ประเมิน' : 'แก้ไขหัวข้อและตัวเลือกความเสียหาย'}"><span aria-hidden="true">⚙</span><span class="lbl">${isTest() ? 'การทดสอบและเกณฑ์' : 'หัวข้อความเสียหาย'}</span></button>
+      <button class="btn tb-win" id="btnWin" title="เลือกแถบที่แสดงบนหน้าจอ"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16"/><path d="M9 4v16M3 9h6"/></svg><span>หน้าต่าง</span></button>
       <button class="icon-btn" id="btnMore" title="เพิ่มเติม">⋯</button>
       <span class="exp-split"><button class="btn primary" id="btnExport" title="ส่งออก"><span aria-hidden="true">⤓</span><span class="lbl">ส่งออก</span></button><button class="btn primary" id="btnExportMenu" title="เลือกรูปแบบไฟล์">▾</button></span>
+      </div>
     </div>
     <div class="ws-floors">
       <button class="btn sm edit-only" id="btnImport" title="นำเข้าไฟล์โมเดล 3 มิติ (GLB, IFC, FBX, DAE, OBJ, STL, PLY, LAS, XYZ, โมเดลจาก Claude)"><span aria-hidden="true">＋</span><span class="lbl">นำเข้าโมเดล</span></button>
@@ -258,8 +261,9 @@ function renderShell() {
   $('#lToggle').onclick = toggleLeft;
   if ($('#lRenum')) $('#lRenum').onclick = closeNumberGaps;
   renderTitle();
-  renderTools();
   setupCanvas();
+  renderTools();
+  $('#btnWin').onclick = (e) => windowMenu(e.currentTarget);
   document.removeEventListener('keydown', onKey);
   document.addEventListener('keydown', onKey);
 }
@@ -340,9 +344,53 @@ async function whoAmI() {
 
 function toggleLeft() {
   const l = $('#left');
+  if (winState().list === 'off') { setWin({ list: 'open' }); l.classList.remove('collapsed'); try { localStorage.setItem('ir3_left_collapsed', '0'); } catch { /* */ } return; }
   const c = l.classList.toggle('collapsed');
   try { localStorage.setItem('ir3_left_collapsed', c ? '1' : '0'); } catch { /* */ }
   setTimeout(() => S.viewer?.resize(), 260);
+}
+
+// ---- "หน้าต่าง" menu: which bars are on screen. Kept per device.
+//   list / right: 'on' | 'off'  (on = shown; the panel itself can still be folded with its own button)
+const WIN_DEF = { list: 'on', right: 'on', rail: true, bar: true, floors: true, hint: true };
+function winState() { try { return { ...WIN_DEF, ...JSON.parse(localStorage.getItem('ir3_win') || '{}') }; } catch { return { ...WIN_DEF }; } }
+function winClasses(W = winState()) {
+  return [W.list === 'off' && 'win-nolist', W.right === 'off' && 'win-noright', !W.rail && 'win-norail', !W.bar && 'win-nobar', !W.floors && 'win-nofloors', !W.hint && 'win-nohint', rightMini() && 'win-rmini'].filter(Boolean).join(' ');
+}
+const rightMini = () => localStorage.getItem('ir3_right_mini') === '1';
+function applyWin() {
+  const ws = $('.ws'); if (!ws) return;
+  ['win-nolist', 'win-noright', 'win-norail', 'win-nobar', 'win-nofloors', 'win-nohint', 'win-rmini'].forEach(c => ws.classList.remove(c));
+  winClasses().split(' ').filter(Boolean).forEach(c => ws.classList.add(c));
+  setTimeout(() => S.viewer?.resize(), 260);
+}
+function setWin(patch) {
+  try { localStorage.setItem('ir3_win', JSON.stringify({ ...winState(), ...patch })); } catch { /* */ }
+  applyWin();
+}
+function setRightMini(v) { try { localStorage.setItem('ir3_right_mini', v ? '1' : '0'); } catch { /* */ } applyWin(); }
+function windowMenu(anchor) {
+  const W = winState(), L = $('#left');
+  const leftShown = W.list !== 'off' && !L?.classList.contains('collapsed');
+  const it = (on, label, key, fn) => ({ html: `<span class="wm-box ${on ? 'on' : ''}">${on ? '✓' : ''}</span><span class="wm-txt">${label}</span>${key ? `<kbd class="wm-key">${key}</kbd>` : ''}`, fn });
+  const preset = (w, leftCollapsed, rmini) => () => {
+    try { localStorage.setItem('ir3_win', JSON.stringify({ ...WIN_DEF, ...w })); localStorage.setItem('ir3_left_collapsed', leftCollapsed ? '1' : '0'); } catch { /* */ }
+    L?.classList.toggle('collapsed', leftCollapsed); setRightMini(rmini);
+  };
+  dropdown(anchor, [
+    { html: '<span class="wm-head">แถบที่แสดงบนหน้าจอ</span>', fn: () => false },
+    it(leftShown, 'รายการ<small>แผงซ้าย ย่อได้ด้วยปุ่ม ◀ ที่ขอบแผง</small>', '[', () => { if (leftShown) setWin({ list: 'off' }); else { setWin({ list: 'on' }); L?.classList.remove('collapsed'); try { localStorage.setItem('ir3_left_collapsed', '0'); } catch { /* */ } } }),
+    it(W.right !== 'off' && !rightMini(), 'รายละเอียดรายการ<small>แผงขวา เปิดเองเมื่อเลือกรายการ ย่อได้ด้วยปุ่ม ▶</small>', ']', () => { if (W.right !== 'off' && !rightMini()) setWin({ right: 'off' }); else { setRightMini(false); setWin({ right: 'on' }); } }),
+    it(W.rail, 'แถบเครื่องมือ<small>เลือก ปักจุด พื้นที่ เส้น</small>', '', () => setWin({ rail: !W.rail })),
+    it(W.floors, 'แถบโมเดล<small>สลับโมเดล / พื้นที่ และนำเข้าโมเดล</small>', '', () => setWin({ floors: !W.floors })),
+    it(W.bar, 'แถบมุมมองด้านล่าง<small>การแสดงผล มุมมอง ตัดระดับ ทีละชั้น</small>', '', () => setWin({ bar: !W.bar })),
+    it(W.hint, 'คำแนะนำขั้นตอน<small>บอกว่าต้องคลิกอะไรต่อ และเลขถัดไป</small>', '', () => setWin({ hint: !W.hint })),
+    '-',
+    { html: '<span class="wm-head">ชุดหน้าจอสำเร็จรูป</span>', fn: () => false },
+    { label: '▣ ครบทุกแถบ', fn: preset({}, false, false) },
+    { label: '◱ เน้นโมเดล — ย่อแผงซ้ายและขวา', fn: preset({ hint: false }, true, true) },
+    { label: '☰ ตรวจทาน — เปิดรายการและรายละเอียด ซ่อนเครื่องมือ', fn: preset({ rail: false, hint: false }, false, false) },
+  ]);
 }
 
 function renderTitle() {
@@ -930,42 +978,36 @@ function renderTools() {
     <button class="tool ${S.level ? 'on' : ''}" id="tLevel" title="เปิดดูทีละชั้น (ตัดบนและล่าง) แล้วปักจุดบนพื้นชั้นนั้นได้">${ICON.layers}<span>${S.level ? esc(curLevel()?.name || 'ทีละชั้น') : 'ทีละชั้น'}</span><kbd>N</kbd></button>
     <span class="cutbox" id="cutBox" style="${S.cut != null ? '' : 'display:none'}"><input type="range" id="cutR" step="0.05"><b id="cutV"></b></span>
     <button class="tool" id="tViews" title="มุมมองที่บันทึกไว้">${ICON.cam}<span>มุมมอง ▾</span></button>
-    ${ctPlaced() ? `<button class="tool tog ${ctShown() ? 'on' : ''}" id="tCt" title="แสดง/ซ่อนผิวระดับและเส้นชั้นความสูง (Contour) บนโมเดล · คลิกบนผิวเพื่ออ่านค่าระดับ"><span class="ct-ic">〰</span><span>Contour</span><kbd>G</kbd></button>` : ''}
-    <button class="tool tog ${S.lowPower ? 'on' : ''}" id="tEco" title="ลดความละเอียดการแสดงผล ให้ลื่นขึ้นบนมือถือ/เครื่องที่สเปกไม่สูง">${ICON.eco}<span>โหมดประหยัด</span></button>`;
-  const labels = `<button class="tool mob-only" id="tViewMenu" title="ตัวเลือกการแสดงผล">${ICON.label}<span>การแสดงผล ▾</span></button><button class="tool tog ${S.showLabels ? 'on' : ''} mob-hide" id="tLabels" title="แสดง/ซ่อนเลขบนหมุด">${ICON.label}<span>${isTest() ? 'แสดงรหัส' : 'แสดงเลข'}</span><kbd>L</kbd></button><button class="tool tog ${S.hidePins ? 'on' : ''} mob-hide" id="tPins" title="ซ่อน/แสดงหมุดและป้ายเลขทั้งหมด — เส้นรอยร้าว พื้นที่ และ Contour ยังแสดงอยู่">${ICON.point}<span>${S.hidePins ? 'แสดงหมุด' : 'ซ่อนหมุด'}</span><kbd>H</kbd></button>${isTest() ? '' : `<button class="tool tog ${S.crackOnly ? 'on' : ''} mob-hide" id="tCrack" title="ดูเฉพาะแนวรอยร้าว (รายการแบบเส้น) — ซ่อนหมุดและตัวเลขทั้งหมด"><span class="ct-ic">⚡</span><span>เฉพาะรอยร้าว</span><kbd>Y</kbd></button>`}`;
+    ${ctPlaced() ? `<button class="tool tog ${ctShown() ? 'on' : ''}" id="tCt" title="แสดง/ซ่อนผิวระดับและเส้นชั้นความสูง (Contour) บนโมเดล · คลิกบนผิวเพื่ออ่านค่าระดับ"><span class="ct-ic">〰</span><span>Contour</span><kbd>G</kbd></button>` : ''}`;
+  const rail = $('#rail') || h('<nav></nav>');
+  const viewBtn = `<button class="tool" id="tViewMenu" title="ตัวเลือกการแสดงผล">${ICON.label}<span>การแสดงผล ▾</span></button>`;
   if (!canEdit()) {
-    bar.innerHTML = `${tool('select', 'หมุน/ดู', 'V')}${labels}<span class="tsep"></span>${views}
+    rail.innerHTML = tool('select', 'หมุน/ดู', 'V');
+    bar.innerHTML = `${viewBtn}<span class="tsep"></span>${views}
       <span class="hint" style="margin-left:10px">โหมดดูอย่างเดียว — กด “🔒 เข้าสู่ระบบ” ด้านบนเพื่อแก้ไข</span>`;
   } else {
-    const common = `
-      <button class="tool tog ${S.confirm ? 'on' : ''}" id="tConfirm" title="ให้กดยืนยันก่อนปักทุกครั้ง (กันกดผิด)">${ICON.check}<span>ยืนยันก่อนปัก</span><kbd>K</kbd></button>
-      <button class="tool tog ${S.showOther ? 'on' : ''}" id="tOther" title="แสดงจุดของอีกชั้นข้อมูลแบบจาง ๆ">${ICON.layers}<span>${isTest() ? 'แสดงความเสียหาย' : 'แสดงจุดทดสอบ'}</span><kbd>O</kbd></button>`;
+    const opts = `<span class="rsep"></span>
+      <button class="tool sm ${S.confirm ? 'on' : ''}" id="tConfirm" title="ให้กดยืนยันก่อนปักทุกครั้ง (กันกดผิด) — K">${ICON.check}<span>ยืนยันก่อนปัก</span></button>
+      ${isTest() ? '' : `<button class="tool sm ${S.copyPrev ? 'on' : ''}" id="tCopy" title="จุดใหม่คัดลอกรายละเอียด (ไม่รวมรูป) จากจุดล่าสุด — C">${ICON.copy}<span>ใช้รายละเอียดเดิม</span></button>`}`;
     if (isTest()) {
       const set = (settingsOf(P()).lastSet || []).map(id => typeDef(P(), id)?.short).filter(Boolean);
-      bar.innerHTML = `${tool('select', 'เลือก/หมุน', 'V')}<span class="tsep"></span>${tool('point', 'ปักจุดทดสอบ', 'P')}
-        <button class="tool tset-btn" id="tSet" title="เลือกชนิดการทดสอบของจุดที่จะปัก">${ICON.flask}<span class="tset-lbl">${esc(set.join(' + ') || 'เลือกชนิด')} ▾</span><kbd>T</kbd></button>
-        <span class="tsep"></span>${common}${labels}<span class="tsep"></span>${views}`;
-      $('#tSet').onclick = (e) => pickTypeSet(e.currentTarget, P(), () => { if (S.tool !== 'point') setTool('point'); else { renderTools(); updateHint(); } touch(P()); });
+      rail.innerHTML = `${tool('select', 'เลือก', 'V')}${tool('point', 'ปักจุด', 'P')}
+        <button class="tool tset-btn" id="tSet" title="เลือกชนิดการทดสอบของจุดที่จะปัก (T)">${ICON.flask}<span class="tset-lbl">${esc(set.join(' + ') || 'ชนิด')} ▾</span></button>${opts}`;
+      $('#tSet', rail).onclick = (e) => pickTypeSet(e.currentTarget, P(), () => { if (S.tool !== 'point') setTool('point'); else { renderTools(); updateHint(); } touch(P()); });
     } else {
-      bar.innerHTML = `${tool('select', 'เลือก/หมุน', 'V')}<span class="tsep"></span>${tool('point', 'ปักจุด', 'P')}${tool('area', 'พื้นที่', 'A')}${tool('line', 'เส้น', 'R')}
-        <span class="tsep"></span>${common}
-        <button class="tool tog ${S.copyPrev ? 'on' : ''}" id="tCopy" title="เมื่อเปิด จุดใหม่จะคัดลอกรายละเอียด (ไม่รวมรูป) จากจุดล่าสุด">${ICON.copy}<span>ใช้รายละเอียดเดิม</span><kbd>C</kbd></button>
-        ${labels}<span class="tsep"></span>${views}`;
+      rail.innerHTML = `${tool('select', 'เลือก', 'V')}${tool('point', 'ปักจุด', 'P')}${tool('area', 'พื้นที่', 'A')}${tool('line', 'เส้น', 'R')}${opts}`;
     }
-    $$('[data-tool]', bar).forEach(b => b.onclick = () => setTool(b.dataset.tool));
-    if ($('#tCopy')) $('#tCopy').onclick = () => { S.copyPrev = !S.copyPrev; renderTools(); };
-    $('#tConfirm').onclick = toggleConfirm;
-    $('#tOther').onclick = toggleOther;
+    bar.innerHTML = `${viewBtn}<span class="tsep"></span>${views}`;
+    $$('[data-tool]', rail).forEach(b => b.onclick = () => setTool(b.dataset.tool));
+    if ($('#tCopy', rail)) $('#tCopy', rail).onclick = () => { S.copyPrev = !S.copyPrev; renderTools(); };
+    $('#tConfirm', rail).onclick = toggleConfirm;
   }
-  if (!canEdit()) $('[data-tool]', bar).onclick = () => setTool('select');
-  $('#tLabels').onclick = () => { S.showLabels = !S.showLabels; renderTools(); renderPins(); };
-  if ($('#tCrack')) $('#tCrack').onclick = toggleCrackOnly;
-  $('#tPins').onclick = toggleHidePins;
+  if (!canEdit()) $('[data-tool]', rail).onclick = () => setTool('select');
+  $('#canvas')?.classList.toggle('aiming', canEdit() && S.tool === 'point');
   if ($('#tLevel')) $('#tLevel').onclick = (e) => levelMenu(e.currentTarget);
   $('#tViewMenu').onclick = (e) => viewMenu(e.currentTarget);
   $$('[data-view]', bar).forEach(b => b.onclick = () => S.viewer?.setView(b.dataset.view));
   $('#tCut').onclick = toggleCut;
-  $('#tEco').onclick = toggleEco;
   if ($('#tCt')) $('#tCt').onclick = toggleCt;
   $('#tViews').onclick = (e) => viewsMenu(e.currentTarget);
   const r = $('#cutR');
@@ -1038,8 +1080,8 @@ function setTool(t) {
   S.relocate = null;
   S.tool = t;
   S.draft = null; S.viewer?.setDraft([]);
-  renderTools();
   $('#canvas').className = 'ws-canvas tool-' + t;
+  renderTools();
   renderPins();
   updateHint();
 }
@@ -1071,6 +1113,9 @@ function setupCanvas() {
       <button type="button" id="zOut" title="ซูมออก (−)" aria-label="ซูมออก"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
       <button type="button" id="zFit" class="zfit" title="ให้เห็นทุกโมเดล (F)" aria-label="พอดีจอ"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
     </div>
+    <nav class="ws-rail" id="rail" aria-label="เครื่องมือ"></nav>
+    <div class="reticle" id="reticle" aria-hidden="true"><i></i></div>
+    <button class="btn primary reticle-go" id="reticleGo">⌖ ปักที่เป้า</button>
     <div class="canvas-hint" id="cHint" style="display:none"></div>
     <div class="pick-info" id="pickInfo" style="display:none"></div>
     <div class="canvas-empty" id="cEmpty" style="display:none"><div class="box"><h3>เริ่มจากนำเข้าโมเดล 3 มิติ</h3>
@@ -1078,6 +1123,8 @@ function setupCanvas() {
       <button class="btn primary edit-only" id="emptyImport">＋ นำเข้าโมเดล</button></div></div>`;
   $('#emptyImport').onclick = importModels;
   $('#zIn').onclick = () => S.viewer?.zoomBy(0.75); $('#zOut').onclick = () => S.viewer?.zoomBy(1.33); $('#zFit').onclick = () => S.viewer?.setView('iso');
+  // phone: aim with the centre reticle, then tap the button (a fingertip covers the spot it is tapping)
+  $('#reticleGo').onclick = () => { const r = $('#v3d').getBoundingClientRect(); onCanvasClick({ clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 }); };
   S.viewer = new Viewer($('#v3d'), {
     lowPower: S.lowPower,
     onClick: onCanvasClick,
@@ -1185,13 +1232,16 @@ function levelMenu(anchor) {
 // one menu for the display toggles (narrow screens)
 function viewMenu(anchor) {
   dropdown(anchor, [
-    { label: `${S.hidePins ? '☐' : '☑'} แสดงหมุด`, fn: toggleHidePins },
-    { label: `${S.showLabels ? '☑' : '☐'} แสดงเลขบนหมุด`, fn: () => { S.showLabels = !S.showLabels; renderTools(); renderPins(); } },
-    ...(isTest() ? [] : [{ label: `${S.crackOnly ? '☑' : '☐'} เฉพาะรอยร้าว`, fn: toggleCrackOnly }]),
-    ...(ctPlaced() ? [{ label: `${ctShown() ? '☑' : '☐'} Contour`, fn: toggleCt }] : []),
+    { label: `${S.hidePins ? '☐' : '☑'} แสดงหมุด (H)`, fn: toggleHidePins },
+    { label: `${S.showLabels ? '☑' : '☐'} ${isTest() ? 'แสดงรหัสบนหมุด' : 'แสดงเลขบนหมุด'} (L)`, fn: () => { S.showLabels = !S.showLabels; renderTools(); renderPins(); } },
+    ...(isTest() ? [] : [{ label: `${S.crackOnly ? '☑' : '☐'} เฉพาะรอยร้าว (Y)`, fn: toggleCrackOnly }]),
+    ...(ctPlaced() ? [{ label: `${ctShown() ? '☑' : '☐'} Contour (G)`, fn: toggleCt }] : []),
     '-',
-    { label: `${S.cut != null && !S.level ? '☑' : '☐'} ตัดระดับ`, fn: toggleCut },
-    { label: '▤ ทีละชั้น…', fn: () => levelMenu(anchor) },
+    { label: `${S.cut != null && !S.level ? '☑' : '☐'} ตัดระดับ (X)`, fn: toggleCut },
+    { label: '▤ ทีละชั้น… (N)', fn: () => levelMenu(anchor) },
+    '-',
+    ...(canEdit() ? [{ label: `${S.showOther ? '☑' : '☐'} ${isTest() ? 'แสดงจุดความเสียหายแบบจาง' : 'แสดงจุดทดสอบแบบจาง'} (O)`, fn: toggleOther }] : []),
+    { label: `${S.lowPower ? '☑' : '☐'} โหมดประหยัด (ลดความละเอียด)`, fn: toggleEco },
   ]);
 }
 function toggleHidePins() {
@@ -1405,6 +1455,7 @@ function onKey(e) {
   if (k === 'x') { toggleCut(); return; }
   if (k === 'g' && ctPlaced()) { toggleCt(); return; }
   if (k === '[') { toggleLeft(); return; }
+  if (k === ']') { if (winState().right === 'off') { setRightMini(false); setWin({ right: 'on' }); } else setRightMini(!rightMini()); return; }
   if (e.key === 'PageUp') { e.preventDefault(); stepFloor(-1); return; }
   if (e.key === 'PageDown') { e.preventDefault(); stepFloor(1); return; }
   if (!canEdit()) return;
@@ -1729,6 +1780,16 @@ function bindMemberLine(box, d) {
 }
 
 function renderRight(keepScroll = false) {
+  renderRightInner(keepScroll);
+  const box = $('#right'); if (!box || box.classList.contains('closed')) return;
+  const d = selected();
+  const tab = h(`<button class="rtab" title="แสดงรายละเอียด ( ] )">◀ รายละเอียด ${esc(d ? itemLabel(d) : '')}</button>`);
+  tab.onclick = () => setRightMini(false);
+  const fold = h('<button class="rfold" title="ย่อแผงรายละเอียด ( ] )" aria-label="ย่อแผงรายละเอียด">▶</button>');
+  fold.onclick = () => setRightMini(true);
+  box.prepend(fold); box.prepend(tab);
+}
+function renderRightInner(keepScroll = false) {
   const box = $('#right');
   const d = selected();
   if (!d) { box.classList.add('closed'); box.innerHTML = ''; return; }
