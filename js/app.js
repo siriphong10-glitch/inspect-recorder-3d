@@ -1,5 +1,5 @@
 import { db, blobUrl, forgetUrl, requestPersistence } from './db.js';
-import { $, $$, esc, h, modal, confirmBox, toast, pickFiles, compressImage, fmtDate } from './utils.js';
+import { $, $$, esc, h, modal, confirmBox, toast, pickFiles, compressImage, fmtDate, verText } from './utils.js';
 import { newProject, touch } from './project.js';
 import { TYPE_LABELS } from './templates.js';
 import * as sync from './sync.js';
@@ -49,6 +49,7 @@ window.addEventListener('hashchange', route);
 
 // ---------------- home ----------------
 let lastPull = 0, remoteCounts = {}, homeTimer = null;
+{ const cr = document.querySelector('.credit'); if (cr) cr.innerHTML = `Performax Structural Team<span class="cv-ver">${esc(verText())}</span>`; }
 const homeView = () => localStorage.getItem('ir3_home_view') || 'table';
 async function renderHome(fromPull = false) {
   document.title = 'Inspect Recorder 3D — โครงการทั้งหมด';
@@ -67,7 +68,7 @@ async function renderHome(fromPull = false) {
   app.innerHTML = '';
   const page = h(`<div>
     <div class="home-top"><div class="inner">
-      <div class="brand"><div class="logo">${PIN_LOGO}</div><div><h1>Inspect Recorder <span class="tag3d">3D</span></h1><p>บันทึกความเสียหายและผลทดสอบบนโมเดล 3 มิติ</p></div></div>
+      <div class="brand"><span class="px-logo"><img src="img/performax-logo-white.png" alt="Performax Building Service"></span><span class="brand-sep"></span><div><h1>Inspect Recorder <span class="tag3d">3D</span></h1><p>บันทึกความเสียหายและผลทดสอบบนโมเดล 3 มิติ</p></div></div>
       <div class="spacer"></div>
       <span data-sync></span>
       ${sync.REMOTE ? `<button class="btn" id="btnAuth">${editable ? `🔓 ออกจากระบบ${sync.keyName() ? ` (${esc(sync.keyName())})` : ''}` : '🔒 เข้าสู่ระบบ'}</button>` : ''}
@@ -85,6 +86,7 @@ async function renderHome(fromPull = false) {
           : 'ข้อมูลทั้งหมดเก็บอยู่ในเบราว์เซอร์นี้ — ควรส่งออก “แพ็กข้อมูลโครงการ” เป็นระยะเพื่อสำรอง'}</span>
       </div>
       <div class="cards" id="cards"></div>
+      <p class="app-ver">Inspect Recorder 3D ${esc(verText())}</p>
     </div></div>`);
   app.appendChild(page);
   sync.renderStatus();
@@ -195,7 +197,7 @@ function renderLocked() {
   clearTimeout(homeTimer);
   app.innerHTML = '';
   const page = h(`<div class="locked-page"><div class="box">
-    <div class="logo">${PIN_LOGO}</div>
+    <span class="px-logo lk-px"><img src="img/performax-logo-white.png" alt="Performax Building Service"></span>
     <h1>Inspect Recorder <span class="tag3d">3D</span></h1>
     <p class="muted">เข้าสู่ระบบด้วยรหัสของทีมเพื่อดูและแก้ไขโครงการ</p>
     <button class="btn primary" id="lkLogin">🔒 เข้าสู่ระบบ</button>

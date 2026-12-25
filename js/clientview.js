@@ -16,7 +16,7 @@ const coarse = () => matchMedia('(pointer: coarse)').matches;
 
 function message(root, title, text) {
   root.innerHTML = '';
-  root.appendChild(h(`<div class="locked-page"><div class="box"><div class="logo">${PIN_LOGO}</div><h1>${esc(title)}</h1><p class="muted">${esc(text)}</p></div></div>`));
+  root.appendChild(h(`<div class="locked-page"><div class="box"><span class="px-logo lk-px"><img src="img/performax-logo-white.png" alt="Performax Building Service"></span><h1>${esc(title)}</h1><p class="muted">${esc(text)}</p></div></div>`));
 }
 
 export async function openClientView(root, token) {
@@ -77,7 +77,7 @@ function render() {
   C.root.innerHTML = '';
   const page = h(`<div class="cv">
     <header class="cv-top">
-      <div class="logo">${PIN_LOGO}</div>
+      <span class="px-logo cv-px"><img src="img/performax-logo-white.png" alt="Performax Building Service"></span>
       <div class="cv-title"><b>${esc(C.project.name)}</b><small>ผลการตรวจสอบความเสียหาย • ดูอย่างเดียว</small></div>
       <div class="spacer"></div>
       ${multi ? `<select class="inp cv-model" id="cvModel">${opts.map(([v, t]) => `<option value="${esc(v)}"${v === C.model ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>` : ''}

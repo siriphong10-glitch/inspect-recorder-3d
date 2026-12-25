@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { db, uid, blobUrl, forgetUrl } from './db.js';
-import { $, $$, esc, h, modal, confirmBox, promptBox, toast, pickFiles, compressImage, debounce, naturalCmp, loadScript } from './utils.js';
+import { $, $$, esc, h, modal, confirmBox, promptBox, toast, pickFiles, compressImage, debounce, naturalCmp, loadScript, verText } from './utils.js';
 import { loadBundle, touch, suggestNo, isDuplicateNo, renumberAll, compactNumbers, dupNumbers, normNo } from './project.js';
 import { TYPE_LABELS, fieldByRole, severityInfo, NO_SEVERITY_COLOR, textOn, defectTitle, groupKey, parseQty, fmtQty, repairQty, QTY_UNITS } from './templates.js';
 import { dropdown, projectDialog, editLogin, keysDialog } from './app.js';
@@ -157,7 +157,7 @@ function renderShell() {
   S.root.innerHTML = '';
   const el = h(`<div class="ws ${S.mode === 'overview' ? 'overview' : ''} ${winClasses()}" style="--accent:${esc(p.accent)}">
     <div class="ws-top tb">
-      <button class="tb-cell tb-back" id="back" title="กลับหน้ารวมโครงการ"><span class="tb-logo">PX</span><span class="tb-app"><b>Inspect Recorder</b><small>← โครงการทั้งหมด</small></span></button>
+      <button class="tb-cell tb-back" id="back" title="กลับหน้ารวมโครงการ"><span class="px-logo"><img class="px-full" src="img/performax-logo-white.png" alt="Performax"><img class="px-mark" src="img/performax-mark-white.png" alt="Performax"></span><span class="tb-app"><b>Inspect Recorder 3D</b><small>← โครงการทั้งหมด</small></span></button>
       <div class="tb-cell title"><small class="tb-lbl">โครงการ</small><h2 id="pname"></h2><div class="sub" id="psub"></div></div>
       <div class="tb-cell tb-mode"><div class="mode-seg" id="modeSeg"><button data-mode="overview" class="${S.mode === 'overview' ? 'on' : ''}">ภาพรวม</button><button data-mode="defect" class="${S.mode === 'defect' ? 'on' : ''}">ความเสียหาย</button><button data-mode="test" class="${isTest() ? 'on' : ''}">ผลทดสอบ</button></div></div>
       <div class="tb-cell tb-sync"><span data-sync></span></div>
@@ -251,6 +251,8 @@ function renderShell() {
     { label: '📐 รอยร้าวจากระบบบันทึกพิกัด (Total Station) — วางบนโมเดล / สร้างเส้นรอยร้าว', fn: tscDialog },
     { label: '📐 เตรียมข้อมูลกล้องไว้ใช้หน้างาน (ใช้ได้แม้ไม่มีสัญญาณ)', fn: async () => { toast('กำลังดึงโปรแกรมและข้อมูลกล้อง…'); try { const m = await import('./tscm.js'); await m.prepare(P()); } catch (e) { toast('เตรียมไม่สำเร็จ: ' + e.message, 'error', 5000); } } },
     { label: '⤓ ส่งออกแพ็กข้อมูล / สำรอง (.zip)', fn: async () => { const { exportDialog } = await import('./export3d.js'); exportDialog(P().id, 'pack', snapshotFn); } },
+    '-',
+    { html: `<span class="wm-ver">ℹ Inspect Recorder 3D ${esc(verText())}</span>`, fn: () => false },
   ]);
   $('#lfilter').oninput = (e) => { S.filter = e.target.value; renderList(); };
   $$('#lScope [data-scope]').forEach(b => b.onclick = () => {
